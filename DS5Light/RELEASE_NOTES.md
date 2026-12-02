@@ -1,3 +1,27 @@
+# v1.2.6
+
+### English
+
+Use `DS5Light-win-x64-v1.2.6.zip` with `ds5-studio-light_v57.uf2` for Raspberry Pi Pico 2 W.
+
+- **Mix-mode rumble.** In DualSense mode, Mix uses the game's explicit motor commands. The rumble contribution stops after 300 ms without a fresh motor command, even if other controller updates continue.
+- **Low-level haptics.** Mix rounds samples during final output conversion to reduce truncation of weak signals.
+- **Process capture diagnostics.** The app reports frames dropped by the capture helper and by the app queue separately, alongside Windows audio discontinuities.
+- **Exclusive audio output.** The Windows package includes a precompiled WASAPI exclusive-output helper so the app can open the output without compiling the helper at runtime.
+
+**If you’re using DS5Light for the first time or upgrading from a version earlier than v1.2.2**, we strongly recommend applying the updated Mix or Replace preset under **Studio settings → Profile slots → Recommended presets** before using audio haptics. Back up the destination slot before saving. Haptic strength depends on Windows and game volume.
+
+### 한국어
+
+Windows 앱 `DS5Light-win-x64-v1.2.6.zip`과 Raspberry Pi Pico 2 W용 펌웨어 `ds5-studio-light_v57.uf2`를 함께 사용하세요.
+
+- **믹스 모드 일반 진동.** DualSense 모드에서 게임이 명시적으로 보낸 모터 명령을 사용합니다. 다른 컨트롤러 상태가 계속 갱신되더라도 새 모터 명령이 300ms 동안 없으면 일반 진동 성분을 끕니다.
+- **약한 햅틱 신호.** 믹스 모드의 최종 출력 변환에 반올림을 적용해 작은 신호가 잘리는 현상을 줄였습니다.
+- **프로세스 캡처 진단.** 캡처 도우미와 앱 대기열에서 누락된 프레임 수를 구분하고, Windows 오디오 불연속 횟수를 함께 표시합니다.
+- **독점 오디오 출력.** 미리 컴파일한 WASAPI 독점 출력 도우미를 Windows 패키지에 포함해, 출력 시작 시 컴파일하는 단계를 없앴습니다.
+
+**처음 사용하거나 v1.2.2보다 오래된 버전에서 업그레이드하는 경우**, 오디오햅틱을 사용하기 전에 **Studio 설정 → 프로필 슬롯 → 추천 프리셋**에서 변경된 믹스 또는 대체 프리셋을 다시 적용할 것을 강력히 권장합니다. 저장하기 전에 대상 슬롯을 백업하세요. 햅틱 세기는 Windows와 게임 음량의 영향을 받습니다.
+
 # v1.2.5
 
 ### English

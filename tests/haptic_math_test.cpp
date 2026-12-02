@@ -235,7 +235,7 @@ static void check_mix_packet_direction(float native_level) {
         if (block < 10) continue;
         for (int i = 0; i < count; ++i) {
             for (int side = 0; side < 2; ++side) {
-                const int sample = std::clamp(static_cast<int>(output[2 * i + side] * 127), -128, 127);
+                const int sample = haptic_math::quantize_native(output[2 * i + side] * 127);
                 peaks[side] = std::max(peaks[side], std::abs(sample));
             }
         }
@@ -396,8 +396,8 @@ int main() {
             const int count=before.block(first,mode,aa,native,reference);
             assert(count==after.block(first,mode,aa,native,candidate));
             for (int i=0;i<count*2;++i) {
-                const int a=std::clamp(static_cast<int>(reference[i]*127),-128,127);
-                const int b=std::clamp(static_cast<int>(candidate[i]*127),-128,127);
+                const int a=haptic_math::quantize_native(reference[i]*127);
+                const int b=haptic_math::quantize_native(candidate[i]*127);
                 const int difference=std::abs(a-b);
                 assert(difference<=1);
                 changed+=difference!=0;

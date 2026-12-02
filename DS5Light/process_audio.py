@@ -176,6 +176,7 @@ class ProcessCaptureStream:
         self.pending_time=0.0
         self.drops=0; self.stale=0; self.messages=deque(maxlen=12)
         self.protocol=None; self.last_read_timing=None; self.discard_before=0.
+        self.helper_lost_frames=None; self.app_lost_frames=0
         self.prefill_discarded_frames=0; self.timestamp_errors=0; self.discontinuities=0
         self._packet_frames=CAPTURE_READ_FRAMES
         self.reader=threading.Thread(target=self._read,daemon=True)
@@ -206,27 +207,40 @@ class ProcessCaptureStream:
     def _read(self):
         try:
             magic,ch,rate=struct.unpack('<4sii',self._exact(12))
-            if magic not in (b'DS5P',b'DS5T') or (ch,rate)!=(self.channels,CAPTURE_RATE): raise ValueError(_ui_tr('잘못된 게임 캡처 형식'))
+            if magic not in (b'DS5P',b'DS5T',b'DS5U') or (ch,rate)!=(self.channels,CAPTURE_RATE): raise ValueError(_ui_tr('잘못된 게임 캡처 형식'))
             self.protocol=magic
+            next_source_frame=0
+            if magic==b'DS5U':self.helper_lost_frames=0
             self.ready.set()
             while not self.closed:
-                if magic==b'DS5T':
+                if magic in (b'DS5T',b'DS5U'):
                     size,captured,stamp,position,flags=struct.unpack('<iddQI',self._exact(32))
                 else:
                     size,stamp=struct.unpack('<id',self._exact(12));captured=None;position=None;flags=0
                 if size<0 or size>48000*self.channels*2 or size%(self.channels*2): raise ValueError(_ui_tr('잘못된 캡처 패킷'))
+                if magic==b'DS5U':
+                    source_frame,discontinuities=struct.unpack('<qq',self._exact(16))
+                    if source_frame<next_source_frame or discontinuities<self.discontinuities:
+                        raise ValueError(_ui_tr('잘못된 캡처 패킷'))
                 data=self._exact(size)
                 received=time.perf_counter()
                 if not math.isfinite(stamp) or stamp<=0 or stamp>received+1:raise ValueError(_ui_tr('잘못된 캡처 시각'))
                 if captured is not None and (not math.isfinite(captured) or flags&4 or captured>stamp+.005 or stamp-captured>10):
                     captured=None;self.timestamp_errors+=1
-                if flags&1:self.discontinuities+=1
+
                 with self.condition:
                     if self.closed:break
+                    if magic==b'DS5U':
+                        self.helper_lost_frames+=source_frame-next_source_frame
+                        next_source_frame=source_frame+size//(self.channels*2)
+                        self.discontinuities=discontinuities
+                    elif flags&1:self.discontinuities+=1
                     if size:self._packet_frames=size//(self.channels*2)
                     if stamp<self.discard_before:
                         self.prefill_discarded_frames+=size//(self.channels*2);continue
-                    if len(self.queue)==self.queue.maxlen: self.drops+=1
+                    if len(self.queue)==self.queue.maxlen:
+                        self.drops+=1
+                        self.app_lost_frames+=len(self.queue[0][1])//(self.channels*2)
                     self.queue.append((stamp,data,captured,position,flags,received))
                     self.condition.notify_all()
         except Exception as exc:
@@ -344,7 +358,8 @@ class ProcessCaptureStream:
                         timestamp_errors=self.timestamp_errors,discontinuities=self.discontinuities,
                         rate_corrected_frames=getattr(self,'rate_corrected_frames',0),
                         rate_corrected_blocks=getattr(self,'rate_corrected_blocks',0),
-                        capture_timestamp_supported=self.protocol==b'DS5T')
+                        helper_lost_frames=self.helper_lost_frames,app_lost_frames=self.app_lost_frames,
+                        capture_timestamp_supported=self.protocol in (b'DS5T',b'DS5U'))
     def get_input_latency(self): return 0.0 # Not measured; process-mode status marks unknown.
     def stop_stream(self): self.close()
     def close(self):

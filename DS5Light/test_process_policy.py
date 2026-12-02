@@ -1,4 +1,5 @@
 import threading,time,unittest
+import io, struct
 from subprocess import TimeoutExpired
 from unittest.mock import Mock,patch
 from collections import deque
@@ -6,6 +7,38 @@ from types import SimpleNamespace
 from process_audio import ProcessCaptureStream
 
 class ProcessPolicyTests(unittest.TestCase):
+    def test_diagnostic_frame_counts_across_protocol_versions(self):
+        for magic in (b'DS5U', b'DS5T', b'DS5P'):
+            with self.subTest(magic=magic):
+                s=self.stream()
+                s.condition=threading.Condition(s.lock)
+                s.closed=False
+                s.ready=threading.Event()
+                s.discard_before=s.timestamp_errors=s.discontinuities=s.drops=0
+                s.app_lost_frames=s.prefill_discarded_frames=0
+                s.helper_lost_frames=None
+                s.queue=deque(maxlen=2)
+                wire=io.BytesIO()
+                wire.write(struct.pack('<4sii',magic,6,48000))
+                now=time.perf_counter()
+                for offset,frames in ((0,120),(240,240),(480,480)):
+                    size=frames*12
+                    if magic==b'DS5P':
+                        wire.write(struct.pack('<id',size,now))
+                    else:
+                        wire.write(struct.pack('<iddQI',size,now,now,offset,2))
+                    if magic==b'DS5U':
+                        wire.write(struct.pack('<qq',offset,int(offset>0)))
+                    wire.write(bytes(size))
+                wire.seek(0)
+                s.child.stdout=wire
+                s._read()
+                result=s.buffer_snapshot()
+                self.assertEqual(result['helper_lost_frames'],120 if magic==b'DS5U' else None)
+                self.assertEqual(result['app_lost_frames'],120)
+                self.assertEqual(result['discontinuities'],int(magic==b'DS5U'))
+                self.assertEqual(s.drops,1)
+
     def test_start_failure_reaps_helper_and_closes_all_pipes(self):
         for start_fails in (0,1):
             with self.subTest(reader=start_fails):

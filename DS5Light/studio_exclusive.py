@@ -12,9 +12,9 @@ from thread_start import start_thread
 
 @contextmanager
 def prepare_exclusive_renderer(endpoint_id, *, live=False, cancel=lambda: False):
-    script = Path(__file__).with_name('native') / 'StudioExclusiveRender.ps1'
+    helper = Path(__file__).with_name('StudioExclusiveRender.exe')
     with subprocess.Popen(
-        ['pwsh', '-NoProfile', '-File', str(script), endpoint_id, *(['live'] if live else [])],
+        [str(helper), endpoint_id, *(['live'] if live else [])],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, creationflags=subprocess.CREATE_NO_WINDOW,
     ) as child:

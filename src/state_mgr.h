@@ -8,6 +8,7 @@
 
 void state_init();
 void state_rumble_reset();
+void state_mix_rumble(uint32_t now_ms, uint8_t &left, uint8_t &right);
 bool state_native_pcm_resume();
 bool state_rumble_wants_report(const uint8_t *prepared = nullptr);
 bool state_prepare_report(uint8_t *data, bool force); // Writes a full candidate for immediate enqueue.

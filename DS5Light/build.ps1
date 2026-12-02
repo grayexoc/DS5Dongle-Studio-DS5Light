@@ -34,8 +34,7 @@ if ($env:DS5LIGHT_RUN_TESTS -eq '1') {
     & $ds5BuildPython -m unittest discover -p 'test_*.py' -v
     if ($LASTEXITCODE -ne 0) { throw '테스트 실패' }
 }
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:exe /out:ProcessCapture.exe '.\native\ProcessCapture.cs'
-if ($LASTEXITCODE -ne 0) { throw 'Process capture helper build failed' }
+& (Join-Path $PSScriptRoot 'native/build_helpers.ps1') -Force
 & (Join-Path $PSScriptRoot 'prepare_assets.ps1')
 # Explicit runtime assets avoid shipping unused images, source artwork and
 # duplicate SVG provenance/notices (preserved by package_notices.py).
@@ -49,8 +48,6 @@ $ds5DataFiles = @(
     'assets/dualsense-controls.svg;assets',
     'assets/diagnostic-controller.svg;assets',
     'assets/edge;assets/edge',
-    'native/StudioExclusiveRender.cs;native',
-    'native/StudioExclusiveRender.ps1;native',
     'vendor/ds5audio_original.py;vendor',
     'vendor/LICENSE-Studio.txt;vendor',
     'vendor/tksvg0.16/pkgIndex.tcl;vendor/tksvg0.16',
@@ -58,6 +55,7 @@ $ds5DataFiles = @(
 )
 $ds5BundleArguments = @('--noconfirm','--clean','--onedir','--windowed','--name','DS5Light','--distpath','dist','--icon','assets/dslight.ico','--manifest','DS5Light.manifest','--add-binary','ProcessCapture.exe;.','--exclude-module','matplotlib','--exclude-module','pandas','--exclude-module','torch','--exclude-module','IPython')
 foreach ($ds5DataFile in $ds5DataFiles) { $ds5BundleArguments += @('--add-data',$ds5DataFile) }
+$ds5BundleArguments += @('--add-binary','StudioExclusiveRender.exe;.')
 $ds5BundleArguments += 'app.py'
 & $ds5BuildPython -m PyInstaller @ds5BundleArguments
 if ($LASTEXITCODE -ne 0) { throw '빌드 실패' }

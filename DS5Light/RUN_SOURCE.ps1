@@ -15,6 +15,7 @@ if (!$python) {
 
 Push-Location -LiteralPath $PSScriptRoot
 try {
+    & (Join-Path $PSScriptRoot 'native/build_helpers.ps1')
     & $python -B (Join-Path $PSScriptRoot 'app.py') @args
     $appExit = $LASTEXITCODE
 } finally {

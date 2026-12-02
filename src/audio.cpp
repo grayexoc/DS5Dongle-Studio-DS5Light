@@ -820,6 +820,9 @@ void __not_in_flash_func(audio_loop)() {
     const bool filter_native = auto_mode == 1 && native_lvl > 0.0f && cfg.mix_native_filter;
     if (!filter_native || reset_haptic_filters) native_lowpass.reset();
     const float rumble_str = cfg.rumble_haptic_strength / 100.0f;
+    uint8_t rumble_l = 0, rumble_r = 0;
+    if (auto_mode == 1 && rumble_str > 0.0f)
+        state_mix_rumble(to_ms_since_boot(get_absolute_time()), rumble_l, rumble_r);
     const uint8_t gate_cfg = cfg.auto_haptics_gate;
     // The leased PC stream encodes its full control range in 0..4915.
     // Express both gate parameters in the same units as the incoming envelope.
@@ -1037,7 +1040,6 @@ void __not_in_flash_func(audio_loop)() {
                 rc_hi_ph += 2.0f * (float)M_PI * 160.0f / 48000.0f;
                 if (rc_lo_ph > 2.0f*(float)M_PI) rc_lo_ph -= 2.0f*(float)M_PI;
                 if (rc_hi_ph > 2.0f*(float)M_PI) rc_hi_ph -= 2.0f*(float)M_PI;
-                const uint8_t rumble_l = g_rumble_l, rumble_r = g_rumble_r;
                 const float rc_lo = rumble_str > 0.0f && rumble_l != 0 ? haptic_math::sine_phase(rc_lo_ph) : 0.0f;
                 const float rc_hi = rumble_str > 0.0f && rumble_r != 0 ? haptic_math::sine_phase(rc_hi_ph) : 0.0f;
                 const float rl = (rumble_l / 255.0f) * rc_lo * rumble_str;
@@ -1112,16 +1114,12 @@ void __not_in_flash_func(audio_loop)() {
 
 
     // 4. 转换为int8并缓冲，满64字节即组包发送
-    const bool round_output = auto_mode == 0 || auto_mode == 2 ||
-        (front_texture && native_lvl == 0.0f && rumble_str == 0.0f);
     for (int i = 0; i < out_frames; i++) {
         const float gain = auto_mode == 0 ? haptics_gain : 1.0f;
         const float level_l = out_buf[i * 2] * 127.0f * gain;
         const float level_r = out_buf[i * 2 + 1] * 127.0f * gain;
-        const int sample_l = round_output ? haptic_math::quantize_native(level_l)
-                                           : clamp(static_cast<int>(level_l), -128, 127);
-        const int sample_r = round_output ? haptic_math::quantize_native(level_r)
-                                           : clamp(static_cast<int>(level_r), -128, 127);
+        const int sample_l = haptic_math::quantize_native(level_l);
+        const int sample_r = haptic_math::quantize_native(level_r);
         haptic_buf[haptic_buf_pos++] = static_cast<int8_t>(sample_l);
         haptic_buf[haptic_buf_pos++] = static_cast<int8_t>(sample_r);
         packet_peak_l = std::max(packet_peak_l, static_cast<uint8_t>(std::abs(sample_l)));

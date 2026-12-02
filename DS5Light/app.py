@@ -2309,6 +2309,12 @@ class App:
 
                              ' · '+_ui_tr('캡처 시각 오류: ')+str(buffer['timestamp_errors']))
 
+                if 'app_lost_frames' in buffer:
+                    helper_loss = buffer['helper_lost_frames']
+                    lines.append(_ui_tr('누락 프레임 · 캡처 도우미 {helper} / 앱 대기열 {app} · Windows 불연속 {events}회').format(
+                        helper='—' if helper_loss is None else helper_loss,
+                        app=buffer['app_lost_frames'], events=buffer['discontinuities']))
+
             if stats.get('capture_timing_source')=='device_queue_estimate':
 
                 lines.append(_ui_tr('장치 전체: 큐 길이 기반 추정 · 하드웨어 시각/손실 횟수 미계측'))

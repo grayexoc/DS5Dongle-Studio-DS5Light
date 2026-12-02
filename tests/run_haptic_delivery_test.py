@@ -45,6 +45,8 @@ RumbleShape rumble_shape;bool rumble_output_pending=false;
 struct { bool pending() const {return active;} bool active=false; } active_test;
 """
 code+=extract(audio,'bool audio_haptics_stream_active()')+'\n'
+code+='uint8_t mix_left=0,mix_right=0;uint32_t mix_command_ms=0;\n'
+code+=extract(source,'void state_mix_rumble(')+'\n'
 code+=extract(source,'bool state_update(')+'\n'
 code+='void state_rumble_reset();\n#define output_test active_test\n'
 code+=extract(source,'bool state_native_pcm_resume()')+'\n#undef output_test\n'
@@ -75,6 +77,22 @@ void check_control_transition(){
 code='#include <initializer_list>\n'+code
 code+=r"""
 int main(){
+ {
+   uint8_t msg[63]{},left,right;
+   auto check=[&](int l,int r){state_mix_rumble(now,left,right);assert(left==l&&right==r);};
+   xinput=false;now=0xfffffff0u;
+   msg[0]=4;msg[2]=80;msg[3]=120;state_update(msg,47);check(0,0);
+   msg[0]=3;state_update(msg,47);check(120,80);
+   now+=299;msg[0]=4;msg[2]=9;msg[3]=1;state_update(msg,47);check(120,80);
+   now++;check(0,0);  // stale bytes did not renew the watchdog, even across wrap
+   msg[0]=0;msg[38]=4;state_update(msg,47);check(1,9);
+   msg[2]=msg[3]=0;state_update(msg,47);check(0,0);
+   msg[0]=3;msg[38]=0;msg[2]=17;state_update(msg,47);check(0,17);
+   msg[0]=1;state_update(msg,47);check(0,0); // PCM selector with stale bytes
+   msg[0]=3;state_update(msg,3);check(0,0); // incomplete motor report
+   xinput=true;g_rumble_l=31;g_rumble_r=65;now+=1000;check(31,65);
+   g_rumble_l=g_rumble_r=0;check(0,0);now=0;
+ }
  check_control_transition(); // pending START survives a newer STOP; stale audio is refreshed
  // Mix stays linear below the knee, including opposite-polarity cancellation.
  for(int d=-90;d<=90;d++) {

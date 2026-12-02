@@ -121,6 +121,7 @@ EN.update({
     'PC 대기 p50/p95/max: ': 'PC queue p50/p95/max: ',
     '캡처 → 출력 호출 p50/p95/max: ': 'Capture to output call p50/p95/max: ',
     '출력 호출 대기 p50/p95/max: ': 'Output call wait p50/p95/max: ',
+    '누락 프레임 · 캡처 도우미 {helper} / 앱 대기열 {app} · Windows 불연속 {events}회': 'Lost frames · capture helper {helper} / app queue {app} · Windows discontinuities {events}',
     'PC 수신 버퍼: ': 'PC receive buffer: ',
     '시작 시 폐기 프레임: ': 'Frames discarded at start: ',
     '캡처 시각 오류: ': 'Capture timestamp errors: ',

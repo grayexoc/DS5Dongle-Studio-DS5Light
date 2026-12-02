@@ -34,6 +34,20 @@ interface Renderer {
 }
 public static class ExclusiveProbe {
     static void Check(int result) { Marshal.ThrowExceptionForHR(result); }
+    [MTAThread]
+    public static int Main(string[] args) {
+        if (args.Length < 1 || args.Length > 2 || (args.Length == 2 && args[1] != "live")) return 2;
+        Console.WriteLine("READY");
+        Console.Out.Flush();
+        if (Console.ReadLine() != "GO") return 0;
+        try {
+            Run(args[0], args.Length == 2);
+            return 0;
+        } catch (Exception error) {
+            Console.WriteLine(error.GetBaseException().Message);
+            return 1;
+        }
+    }
     public static void Run(string id, bool live) {
         var enumerator = (Enumerator)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")));
         Endpoint device = null;
@@ -52,21 +66,24 @@ public static class ExclusiveProbe {
             try {
                 Marshal.StructureToPtr(format, ptr, false);
                 IntPtr closest;
-                int result = audio.IsFormatSupported(1, ptr, out closest); if (result != 0) throw new InvalidOperationException($"Exclusive IsFormatSupported HRESULT=0x{result:X8}");
+                int result = audio.IsFormatSupported(1, ptr, out closest); if (result != 0) throw new InvalidOperationException("Exclusive IsFormatSupported HRESULT=0x"+result.ToString("X8"));
             } finally { Marshal.FreeHGlobal(ptr); }
-            Check(audio.GetDevicePeriod(out long normal, out long minimum));
+            long normal, minimum;
+            Check(audio.GetDevicePeriod(out normal, out minimum));
             long requestedDuration = Math.Max(normal * 4, minimum);
-            int init = audio.Initialize(1, 0, requestedDuration, 0, ref format, IntPtr.Zero); if (init < 0) throw new InvalidOperationException($"Exclusive Initialize HRESULT=0x{init:X8}");
+            int init = audio.Initialize(1, 0, requestedDuration, 0, ref format, IntPtr.Zero); if (init < 0) throw new InvalidOperationException("Exclusive Initialize HRESULT=0x"+init.ToString("X8"));
             iid = typeof(Renderer).GUID;
             Check(audio.GetService(ref iid, out service));
             var render = (Renderer)service;
-            Check(audio.GetBufferSize(out uint capacity));
+            uint capacity;
+            Check(audio.GetBufferSize(out capacity));
             // The driver can allocate more than requested. Limit queued audio on
             // the live path while retaining at least 40 ms when capacity allows.
             long targetDuration = Math.Max(requestedDuration, 400000);
             uint target = live ? (uint)Math.Min(capacity, (targetDuration * 48000 + 9999999) / 10000000)
                                : capacity;
-            render.GetBuffer(target, out _);
+            IntPtr ignored;
+            render.GetBuffer(target, out ignored);
             render.ReleaseBuffer(target, 2);
             Check(audio.Start());
             started = true;
@@ -82,14 +99,16 @@ public static class ExclusiveProbe {
                     string line = input.Result;
                     if (line == null || line == "STOP") break;
                     if (line == "DRAIN") {
-                        Check(audio.GetStreamLatency(out long latency));
+                        long latency;
+                        Check(audio.GetStreamLatency(out latency));
                         long tailTicks = (long)capacity * 10000000 / 48000 + latency;
                         if (tailTicks > 2000000) throw new InvalidOperationException("Unexpected render latency");
                         var tail = System.Diagnostics.Stopwatch.StartNew();
                         while (tail.Elapsed.Ticks < tailTicks) {
-                            Check(audio.GetCurrentPadding(out uint queued));
+                            uint queued;
+                            Check(audio.GetCurrentPadding(out queued));
                             if (queued < capacity) {
-                                render.GetBuffer(capacity - queued, out _);
+                                render.GetBuffer(capacity - queued, out ignored);
                                 render.ReleaseBuffer(capacity - queued, 2);
                             }
                             System.Threading.Thread.Sleep(5);
@@ -106,15 +125,17 @@ public static class ExclusiveProbe {
                     Buffer.BlockCopy(bytes, 0, pcm, 0, bytes.Length);
                     position = 0;
                 }
-                Check(audio.GetCurrentPadding(out uint padding));
+                uint padding;
+                Check(audio.GetCurrentPadding(out padding));
                 uint available = padding < target ? target - padding : 0;
                 if (available != 0) {
                     if (pcm == null) {
-                        render.GetBuffer(available, out _);
+                        render.GetBuffer(available, out ignored);
                         render.ReleaseBuffer(available, 2);
                     } else {
                         uint frames = Math.Min(available, (uint)((pcm.Length - position) / 4));
-                        render.GetBuffer(frames, out IntPtr writePtr);
+                        IntPtr writePtr;
+                        render.GetBuffer(frames, out writePtr);
                         Marshal.Copy(pcm, position, writePtr, checked((int)frames * 4));
                         render.ReleaseBuffer(frames, 0);
                         position += checked((int)frames * 4);

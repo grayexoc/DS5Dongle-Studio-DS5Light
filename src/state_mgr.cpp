@@ -136,6 +136,22 @@ static uint8_t  g_host_cache_size = 0;
 static bool g_host_motor_valid = false;
 static uint32_t g_last_host_ms = 0;
 static uint32_t g_last_rumble_ms = 0;
+// Host-authorized DualSense motors for the Mix carrier. Synthesized control
+// packets and unrelated HID writes must not renew the 300 ms watchdog.
+static uint8_t mix_left = 0, mix_right = 0;
+static uint32_t mix_command_ms = 0;
+
+void state_mix_rumble(uint32_t now_ms, uint8_t &left, uint8_t &right) {
+    if (usb_xinput_active()) {
+        extern volatile uint8_t g_rumble_l, g_rumble_r;
+        left = g_rumble_l;
+        right = g_rumble_r;
+        return;
+    }
+    if (now_ms - mix_command_ms >= 300) mix_left = mix_right = 0;
+    left = mix_left;
+    right = mix_right;
+}
 static bool game_ever_r2 = false, game_ever_l2 = false;
 
 bool state_output_test(uint8_t kind) {
@@ -537,8 +553,13 @@ bool state_update(const uint8_t *data, const uint8_t size) {
     const bool restore_native = size >= 4 && (data[0] & 3) == 1 &&
         !(size > 38 && (data[38] & 4));
     if (restore_native) normalized[2] = normalized[3] = 0;
-    const bool motor_command = size >= 4 && ((data[0] & 3) ||
-        (size > 38 && (data[38] & 4)) || data[2] || data[3]);
+    const bool motor_selector = size >= 4 && ((data[0] & 3) || (size > 38 && (data[38] & 4)));
+    if (motor_selector && !usb_xinput_active()) {
+        mix_right = normalized[2];
+        mix_left = normalized[3];
+        mix_command_ms = to_ms_since_boot(get_absolute_time());
+    }
+    const bool motor_command = motor_selector || (size >= 4 && (data[2] || data[3]));
     const bool other_control = (data[0] & 0xfcu) || (size > 1 && data[1]) ||
         (size > 38 && (data[38] & ~4u));
     const bool unqualified_native_report = size >= 4 && !motor_command && !other_control &&
@@ -1540,6 +1561,7 @@ bool state_native_pcm_resume() {
 }
 
 void state_rumble_reset() {
+    mix_left = mix_right = 0;
     if (output_test.pending()) output_test.start(0, to_ms_since_boot(get_absolute_time()));
     extern volatile uint8_t g_rumble_l, g_rumble_r;
     g_rumble_l = g_rumble_r = 0;

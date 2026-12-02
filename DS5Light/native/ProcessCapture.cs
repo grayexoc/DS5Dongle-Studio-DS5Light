@@ -55,7 +55,7 @@ public class Completed : Completion, Agile {
     }
 }
 class Packet {
-    public byte[] Data; public double Captured,Collected; public ulong Position; public uint Flags;
+    public byte[] Data; public double Captured,Collected; public ulong Position; public uint Flags; public long SourceFrame, Discontinuities;
     public Packet(byte[] data,double captured,double collected,ulong position,uint flags) {
         Data=data; Captured=captured; Collected=collected; Position=position; Flags=flags;
     }
@@ -91,13 +91,13 @@ class Program {
             var queue=new BlockingCollection<Packet>(8); long drops=0, discontinuities=0, framesTotal=0;
             var output=new BinaryWriter(Console.OpenStandardOutput());
             stage="start"; Check(audio.Start());
-            // DS5T packets carry the endpoint's first-frame QPC time separately
-            // from collection time. QPC positions use 100 ns units, not raw ticks.
-            output.Write(new byte[]{68,83,53,84}); output.Write((int)channels); output.Write(48000); output.Flush();
+            // DS5U adds a producer frame offset independent of the device clock.
+            // Count WASAPI discontinuities before either queue can discard a packet.
+            output.Write(new byte[]{68,83,53,85}); output.Write((int)channels); output.Write(48000); output.Flush();
             Thread writer=new Thread(delegate() {
                 try { foreach(var p in queue.GetConsumingEnumerable()) {
                     output.Write(p.Data.Length); output.Write(p.Captured); output.Write(p.Collected);
-                    output.Write(p.Position); output.Write(p.Flags); output.Write(p.Data); output.Flush();
+                    output.Write(p.Position); output.Write(p.Flags); output.Write(p.SourceFrame); output.Write(p.Discontinuities); output.Write(p.Data); output.Flush();
                 } }
                 catch { running=false; }
             }); writer.IsBackground=true; writer.Start();
@@ -120,8 +120,8 @@ class Program {
                         double captured=qpc/10000000.0;
                         if((flags&4)!=0 || qpc==0 || captured>collected+.005 || collected-captured>10.0)
                             captured=Double.NaN;
-                        Packet packet=new Packet(bytes,captured,collected,position,flags);
-                        if(!queue.TryAdd(packet)) { Packet removed; queue.TryTake(out removed); queue.TryAdd(packet); drops++; }
+                        Packet packet=new Packet(bytes,captured,collected,position,flags) { SourceFrame=framesTotal, Discontinuities=discontinuities };
+                        if(!queue.TryAdd(packet)) { Packet removed; if(queue.TryTake(out removed)) drops++; queue.Add(packet); }
                         framesTotal+=n;
                     } finally { Check(capture.ReleaseBuffer(n)); }
                     Check(capture.GetNextPacketSize(out pending));
