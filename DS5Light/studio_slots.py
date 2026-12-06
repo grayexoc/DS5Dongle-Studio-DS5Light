@@ -6,6 +6,7 @@ import secrets
 import time
 import threading
 _DEVICE_LOCK=threading.Lock()
+_verified_xinput = {}
 
 
 def profile_matches_revision(profile, revision):
@@ -249,12 +250,79 @@ class StudioClient:
         if self.device.send_feature_report(bytes([0x80,0x66,3])+bytes(61))!=64:
             raise RuntimeError('Studio USB reconnect request failed')
 
+def studio_features(path):
+    """Read HID capabilities without issuing a vendor command. None means inaccessible."""
+    import hid
+    device = hid.device()
+    try:
+        device.open_path(path)
+        data = bytes(device.get_report_descriptor())
+        if not data:
+            return None
+        reports = set()
+        report = 0
+        pos = 0
+        while pos < len(data):
+            tag = data[pos]
+            size = (0, 1, 2, 4)[tag & 3]
+            pos += 1
+            if tag == 0xfe or pos + size > len(data):
+                return None
+            if tag == 0x85:
+                report = data[pos]
+            elif tag & 0xfc == 0xb0:
+                reports.add(report)
+            pos += size
+        return reports
+    except (OSError, ValueError, AttributeError):
+        return None
+    finally:
+        device.close()
+
+
+def studio_xinput(row):
+    if row.get('usage_page') != 0xff00 or row.get('usage') != 1:
+        return False
+    if row.get('product_string') in ('Studio XInput Experiment', 'DualSense Wireless Controller', 'DualSense Edge Wireless Controller'):
+        return True
+    path = row['path']
+    identity = (row.get('serial_number'), row.get('product_string'), row.get('interface_number'))
+    cached_identity, expires = _verified_xinput.get(path, (None, 0))
+    if cached_identity == identity and time.monotonic() < expires:
+        return True
+    import hid
+    import re
+    if not _DEVICE_LOCK.acquire(blocking=False):
+        return cached_identity == identity
+    try:
+        _verified_xinput.pop(path, None)
+        # Probe only when the settings transaction lock is available.
+        if not {0x80, 0x81, 0x84} <= (studio_features(path) or set()):
+            return False
+        device = hid.device()
+        try:
+            device.open_path(path)
+            raw = StudioClient(device).metadata(5)
+            if re.fullmatch(rb'v?\d+[A-Za-z0-9 ._+()/-]*', raw[3:].split(b'\0', 1)[0].strip()):
+                _verified_xinput[path] = (identity, time.monotonic() + 30)
+                return True
+            return False
+        except (OSError, RuntimeError, TimeoutError, ValueError):
+            return False
+        finally:
+            device.close()
+    finally:
+        _DEVICE_LOCK.release()
+
+
 def devices():
     import hid
     sony = [d for d in hid.enumerate(1356, 0) if d.get('product_id') in (3302, 3570) and d.get('usage_page') == 1 and d.get('usage') in (4, 5)]
-    xinput = [d for d in hid.enumerate(0x1209, 1)
-              if d.get('product_string') in ('Studio XInput Experiment', 'DualSense Wireless Controller', 'DualSense Edge Wireless Controller')
-              and d.get('usage_page') == 0xff00 and d.get('usage') == 1]
+    candidates = hid.enumerate(0x1209, 1)
+    paths = {row['path'] for row in candidates}
+    for path in _verified_xinput.copy().keys() - paths:
+        _verified_xinput.pop(path, None)
+    xinput = [d for d in candidates if studio_xinput(d)]
     return sony + xinput
 def run_device(path,index=None,action=None):
     import hid

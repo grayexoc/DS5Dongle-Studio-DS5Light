@@ -827,7 +827,8 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
             try:self.results.put((kind,operation(),None))
             except Exception as exc:
                 from studio_settings_protocol import PolicySaveError
-                self.results.put((kind,exc.current if isinstance(exc,PolicySaveError) else None,str(exc)))
+                from studio_snapshot import snapshot_error_text
+                self.results.put((kind,exc.current if isinstance(exc,PolicySaveError) else None,snapshot_error_text(exc)))
         try:start_thread(threading.Thread(target=worker,name='DS5Light-Studio-settings',daemon=True))
         except Exception:
             self.abort_task_setup()
@@ -1146,8 +1147,12 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
             self.unsupported_fields=set(result.get('unsupported',()))
             self.pico_recognized=not result.get('choose',False)
             if result.get('choose') and not result['rows']:self.app.studio.mark_pico_absent()
-            self.device_rows=result['rows'];self.device_choice.configure(values=[d.get('product_string','DualSense')+f' · {i+1:02d}' for i,d in enumerate(self.device_rows)])
-            if result.get('choose'):self.progress.configure(text=_ui_tr('연결 장치를 선택한 뒤 새로 고침을 누르세요.'));self.loaded=False
+            self.device_rows=result['rows'];self.device_choice.configure(values=[(d.get('product_string') or 'DualSense')+f' · {i+1:02d}' for i,d in enumerate(self.device_rows)])
+            if result.get('choose'):
+                message = ('연결 장치를 선택한 뒤 새로 고침을 누르세요.' if result['rows'] else
+                           'Studio를 찾지 못했습니다. 패드 페어링, USB 연결, HidHide 설정을 확인하세요.')
+                self.progress.configure(text=_ui_tr(message))
+                self.loaded=False
             else:
                 if self.path!=result['path']:
                     self.doc=SettingsDocument();self.slots=[]

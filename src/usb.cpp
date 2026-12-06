@@ -22,6 +22,9 @@ namespace {
 bool attached = true;
 bool reconnect_pending = false;
 uint32_t reconnect_at_ms = 0;
+bool checking_mount = false;
+bool mount_retry_used = false;
+uint32_t attached_at_ms = 0;
 }
 
 void usb_attach() {
@@ -31,11 +34,15 @@ void usb_attach() {
         return;
     }
     usb_select_host_mode();
+    attached_at_ms = to_ms_since_boot(get_absolute_time());
+    checking_mount = !usb_is_idle_pid() && !mount_retry_used;
     tud_connect();
     attached = true;
 }
 
 void usb_detach() {
+    checking_mount = false;
+    mount_retry_used = false;
     audio_usb_session_reset();
     tud_disconnect();
     attached = false;
@@ -66,6 +73,16 @@ void usb_cancel_reconnect() { reconnect_pending = false; }
 bool usb_reconnect_pending() { return reconnect_pending; }
 
 void usb_reconnect_task() {
+    if (checking_mount) {
+        if (tud_mounted() || !bt_is_ready() || usb_is_idle_pid()) {
+            checking_mount = false;
+        } else if (tud_suspended() || wake_host_is_suspended()) {
+            attached_at_ms = to_ms_since_boot(get_absolute_time());
+        } else if (to_ms_since_boot(get_absolute_time()) - attached_at_ms >= 5000) {
+            usb_schedule_reconnect();
+            mount_retry_used = true;
+        }
+    }
     if (reconnect_pending &&
         static_cast<int32_t>(to_ms_since_boot(get_absolute_time()) - reconnect_at_ms) >= 0) {
         reconnect_pending = false;

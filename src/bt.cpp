@@ -53,7 +53,7 @@ static void l2cap_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t 
 static btstack_packet_callback_registration_t hci_event_callback_registration, l2cap_event_callback_registration;
 static bd_addr_t current_device_addr;
 static bool device_found = false;
-static bool new_pair = false; // 只有新匹配的设备才用创建channel，自动重连走的是service
+static bool new_pair = false; // Outgoing ACL initiated by discovery.
 bool bt_inquiring = false;
 
 // LED triple-flash confirmation state for clear-all action
@@ -92,6 +92,16 @@ static bool link_encrypted = false;
 static bool hid_control_open = false;
 static bool hid_interrupt_open = false;
 static bool hid_channels_failed = false;
+static uint16_t pending_control_cid = 0, pending_interrupt_cid = 0;
+static bool peer_opened_control = false;
+static bool hid_setup_retiring = false;
+static btstack_timer_source_t hid_setup_timer{};
+static btstack_timer_source_t interrupt_grace_timer{};
+static void finish_hid_setup();
+static void cancel_setup_timers() {
+    btstack_run_loop_remove_timer(&hid_setup_timer);
+    btstack_run_loop_remove_timer(&interrupt_grace_timer);
+}
 
 struct send_element {
     uint8_t data[512];
@@ -257,6 +267,70 @@ static void reset_disconnected_hid() {
     state_rumble_reset();
 }
 
+// All setup events and the one-shot timer run on the BTstack event loop.
+// No recurring work is needed once both encrypted HID channels are open.
+static void arm_hid_setup_timer();
+
+static void retire_hid_setup() {
+    const bool already_retiring = hid_setup_retiring;
+    hid_setup_retiring = true;
+    link_encrypted = false;
+    cancel_setup_timers();
+    // Keep one timeout for a missing completion, even when BTstack queued DISCONNECT.
+    if (!already_retiring && bt_is_connected()) arm_hid_setup_timer();
+    bt_disconnect();
+}
+
+static void hid_setup_expired(btstack_timer_source_t *) {
+    printf("[BT] HID setup expired (encrypted=%d control=%d interrupt=%d)\n",
+           link_encrypted, hid_control_open, hid_interrupt_open);
+    retire_hid_setup();
+}
+
+static void arm_hid_setup_timer() {
+    btstack_run_loop_remove_timer(&hid_setup_timer);
+    btstack_run_loop_set_timer_handler(&hid_setup_timer, hid_setup_expired);
+    btstack_run_loop_set_timer(&hid_setup_timer, 8000);
+    btstack_run_loop_add_timer(&hid_setup_timer);
+}
+
+static void open_missing_hid_channel() {
+    if (!bt_is_connected() || !link_encrypted || hid_setup_retiring || hid_channels_failed ||
+        (!hid_control_open && (!new_pair || peer_opened_control)) || (hid_control_open && hid_interrupt_open)) return;
+    uint16_t &pending = hid_control_open ? pending_interrupt_cid : pending_control_cid;
+    if (pending) return;
+    const uint16_t psm = hid_control_open ? PSM_HID_INTERRUPT : PSM_HID_CONTROL;
+    const uint16_t mtu = hid_control_open ? MTU_INTERRUPT : MTU_CONTROL;
+    if (l2cap_create_channel(l2cap_packet_handler, current_device_addr, psm, mtu, &pending) != ERROR_CODE_SUCCESS)
+        retire_hid_setup();
+}
+
+static void advance_hid_setup() {
+    if (!link_encrypted || hid_setup_retiring || hid_channels_failed) return;
+    if (hid_control_open && hid_interrupt_open) {
+        cancel_setup_timers();
+        finish_hid_setup();
+    } else if (!hid_control_open) {
+        open_missing_hid_channel();
+    } else if (!pending_interrupt_cid) {
+        // Give controllers that initiate Interrupt after our Control open first chance.
+        btstack_run_loop_remove_timer(&interrupt_grace_timer);
+        btstack_run_loop_set_timer_handler(&interrupt_grace_timer, [](btstack_timer_source_t *) {
+            open_missing_hid_channel();
+        });
+        btstack_run_loop_set_timer(&interrupt_grace_timer, peer_opened_control || !new_pair ? 750 : 100);
+        btstack_run_loop_add_timer(&interrupt_grace_timer);
+    }
+}
+
+static bool consume_hid_open(uint16_t psm, uint16_t cid) {
+    if (psm != PSM_HID_CONTROL && psm != PSM_HID_INTERRUPT) return false;
+    uint16_t &pending = psm == PSM_HID_CONTROL ? pending_control_cid : pending_interrupt_cid;
+    if (!cid || cid != pending) return false;
+    pending = 0;
+    return true;
+}
+
 bool bt_edge_connected() {
     return bt_is_ready() && !check_dse && is_dse;
 }
@@ -416,18 +490,101 @@ void bt_blacklist_persist_if_dirty() {
     bt_blacklist_persist();
 }
 
-// BOOTSEL click action: trigger a fresh inquiry to pair another controller.
-// If currently connected, disconnect (which triggers inquiry restart via the
-// disconnect handler) - link key is preserved so the disconnected controller
-// can still reconnect later.
+// A user-requested search lasts at most one normal inquiry (30 * 1.28 s).
+// Boot and explicit discovery share a bounded retry window.
+static constexpr uint32_t pairing_window_ms = 38400;
+static constexpr uint32_t pairing_retry_ms = 500;
+static constexpr uint32_t pairing_candidate_cooldown_ms = 5000;
+static bool pairing_window_open = false;
+static bool pairing_search_pending = false;
+static uint32_t pairing_started_ms, pairing_retry_at_ms;
+static struct {
+    bd_addr_t address;
+    uint32_t failed_at;
+} pairing_failures[4];
+static unsigned pairing_failure_count = 0, next_pairing_failure = 0;
+static bd_addr_t alternate_controller;
+static bool alternate_found = false;
+
+static void pairing_attempt_failed() {
+    if (pairing_window_open) {
+        const uint32_t now = to_ms_since_boot(get_absolute_time());
+        if (new_pair) {
+            unsigned index = 0;
+            while (index < pairing_failure_count &&
+                   bd_addr_cmp(pairing_failures[index].address, current_device_addr) != 0) ++index;
+            if (index == pairing_failure_count) {
+                index = next_pairing_failure;
+                next_pairing_failure = (next_pairing_failure + 1) % 4;
+                if (pairing_failure_count < 4) ++pairing_failure_count;
+            }
+            bd_addr_copy(pairing_failures[index].address, current_device_addr);
+            pairing_failures[index].failed_at = now;
+        }
+        pairing_search_pending = true;
+        pairing_retry_at_ms = now + pairing_retry_ms;
+    }
+    device_found = false;
+    new_pair = false;
+}
+
+static bool pairing_candidate_available(bd_addr_t addr) {
+    if (device_found || new_pair || bt_is_connected()) return false;
+    if (!pairing_window_open) return true;
+    const uint32_t now = to_ms_since_boot(get_absolute_time());
+    for (unsigned i = 0; i < pairing_failure_count; ++i) {
+        const auto &failure = pairing_failures[i];
+        if (now - failure.failed_at < pairing_candidate_cooldown_ms && bd_addr_cmp(addr, failure.address) == 0)
+            return false;
+    }
+    return true;
+}
+
+static void pairing_search_tick() {
+    if (!pairing_window_open) return;
+    const uint32_t now = to_ms_since_boot(get_absolute_time());
+    const uint32_t elapsed = now - pairing_started_ms;
+    if (elapsed >= pairing_window_ms) {
+        pairing_window_open = false;
+        return;
+    }
+    if (!pairing_search_pending || bt_is_connected() || bt_inquiring ||
+        device_found || new_pair || static_cast<int32_t>(now - pairing_retry_at_ms) < 0) return;
+    // Leave time for another inquiry if the first candidate fails to connect.
+    uint8_t units = (pairing_window_ms - elapsed) / 1280;
+    const uint8_t max_units = pairing_failure_count ? 4 : 10;
+    if (units > max_units) units = max_units;
+    if (!units) return;
+    if (gap_inquiry_start(units) == ERROR_CODE_SUCCESS) {
+        alternate_found = false;
+        bt_inquiring = true;
+        pairing_search_pending = false;
+    } else {
+        pairing_retry_at_ms = now + pairing_retry_ms;
+    }
+}
+
+static void start_pairing_window() {
+    pairing_window_open = true;
+    pairing_started_ms = pairing_retry_at_ms = to_ms_since_boot(get_absolute_time());
+    pairing_failure_count = next_pairing_failure = 0;
+    pairing_search_pending = true;
+}
+
+static bool controller_candidate(uint32_t cod) {
+    // Accept gamepad, joystick and unspecified peripherals. Exclude keyboards,
+    // pointing devices and unrelated peripheral subclasses.
+    const uint32_t minor = cod & 0xfc;
+    return (cod & 0x1f00) == 0x0500 && (minor == 8 || minor == 4 || minor == 0);
+}
+
 void bt_bootsel_click_action() {
     manual_power_note_activity();
-    printf("[BT] BOOTSEL click - fresh inquiry\n");
-    if (hid_interrupt_cid != 0) {
+    start_pairing_window();
+    if (bt_is_connected()) {
         bt_disconnect();
     } else {
-        gap_inquiry_start(30);
-        bt_inquiring = true;
+        pairing_search_tick();
     }
 }
 
@@ -438,6 +595,8 @@ void bt_bootsel_click_action() {
 // explicitly re-pairs the controller (in PS+Share mode) and L2CAP HID opens.
 // Triggers a six-flash LED confirmation via bt_inquiring_led().
 void bt_bootsel_hold_action() {
+    alternate_found = false;
+    pairing_window_open = false;
     manual_power_note_activity();
     printf("[BT] BOOTSEL held - clearing all pairings\n");
 
@@ -485,6 +644,7 @@ void bt_bootsel_hold_action() {
 }
 
 void bt_inquiring_led() {
+    pairing_search_tick();
     // BOOTSEL clear-confirmation triple-flash takes priority over inquiry blink
     if (bt_clear_flash_toggles_remaining > 0) {
         uint32_t now = to_ms_since_boot(get_absolute_time());
@@ -574,8 +734,8 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                 gap_set_page_scan_type(PAGE_SCAN_MODE_INTERLACED);
                 printf("[BT] Stack ready, start inquiry\n");
                 bt_blacklist_load();
-                gap_inquiry_start(30);
-                bt_inquiring = true;
+                start_pairing_window();
+                pairing_search_tick();
             }
             break;
         }
@@ -600,7 +760,12 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             // Blacklisted MACs are NOT filtered here so the user can intentionally
             // re-pair them in PS+Share mode (dongle-initiated path). PS-only
             // (controller-initiated) is blocked at CONNECTION_REQUEST.
-            if ((cod & 0x000F00) == 0x000500) {
+            if (controller_candidate(cod) && pairing_candidate_available(addr)) {
+                if ((cod & 0xfc) != 8) {
+                    bd_addr_copy(alternate_controller, addr);
+                    alternate_found = true;
+                    break;
+                }
                 printf("[HCI] Gamepad found: %s (CoD: 0x%06x)\n", bd_addr_to_str(addr), (unsigned int) cod);
                 bd_addr_copy(current_device_addr, addr);
                 device_found = true;
@@ -612,15 +777,21 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
         case HCI_EVENT_INQUIRY_COMPLETE: {
             printf("[HCI] Inquiry complete.\n");
             bt_inquiring = false;
-            if (device_found) {
+            if (alternate_found && pairing_candidate_available(alternate_controller)) {
+                bd_addr_copy(current_device_addr, alternate_controller);
+                device_found = true;
+            }
+            alternate_found = false;
+            if (device_found && !new_pair && !bt_is_connected()) {
                 printf("[HCI] Connecting to %s...\n", bd_addr_to_str(current_device_addr));
                 new_pair = true;
-                hci_send_cmd(&hci_create_connection, current_device_addr,
-                             hci_usable_acl_packet_types(), 0, 0, 0, 1);
+                if (hci_send_cmd(&hci_create_connection, current_device_addr,
+                                 hci_usable_acl_packet_types(), 0, 0, 0, 1) != ERROR_CODE_SUCCESS)
+                    pairing_attempt_failed();
                 break;
             }
+            if (pairing_window_open && !new_pair && !bt_is_connected()) pairing_search_pending = true;
             if (event_type == HCI_EVENT_INQUIRY_COMPLETE) {
-                // gap_inquiry_start(30);
                 gap_connectable_control(1);
                 gap_discoverable_control(1);
             }
@@ -630,11 +801,10 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             const uint8_t status = hci_event_command_status_get_status(packet);
             const uint16_t opcode = hci_event_command_status_get_command_opcode(packet);
             printf("[HCI] CmdStatus %s(0x%04X) status=0x%02X\n", opcode_to_str(opcode), opcode, status);
-            if (opcode == HCI_OPCODE_HCI_CREATE_CONNECTION && status != ERROR_CODE_SUCCESS) {
-                device_found = false;
-                new_pair = false;
+            if (opcode == HCI_OPCODE_HCI_CREATE_CONNECTION && status != ERROR_CODE_SUCCESS &&
+                new_pair && !bt_is_connected()) {
+                pairing_attempt_failed();
                 printf("[HCI] Create connection rejected\n");
-                // gap_inquiry_start(30);
             }
             if (opcode == HCI_OPCODE_HCI_INQUIRY_CANCEL) {
                 bt_inquiring = false;
@@ -663,6 +833,13 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                 bd_addr_t conn_addr;
                 hci_event_connection_complete_get_bd_addr(packet, conn_addr);
 
+                if (bt_is_connected() && handle == acl_handle) break;
+                if (bt_is_connected() ||
+                    (new_pair && bd_addr_cmp(current_device_addr, conn_addr) != 0)) {
+                    hci_send_cmd(&hci_disconnect, handle, 0x13);
+                    break;
+                }
+
                 // BTstack auto-accepts incoming connections internally, so our
                 // CONNECTION_REQUEST-time reject is racing with hci_run() and
                 // doesn't reliably block. Catch the connection here, after it
@@ -681,6 +858,9 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                 }
 
                 acl_handle = handle;
+                pending_control_cid = pending_interrupt_cid = 0;
+                peer_opened_control = hid_setup_retiring = false;
+                arm_hid_setup_timer();
                 link_encrypted = false;
                 hid_control_open = hid_interrupt_open = false;
                 hid_channels_failed = false;
@@ -691,10 +871,11 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                 printf("[HCI] Request authentication on handle=0x%04X\n", handle);
                 hci_send_cmd(&hci_authentication_requested, handle);
             } else {
-                device_found = false;
-                new_pair = false;
+                bd_addr_t failed_addr;
+                hci_event_connection_complete_get_bd_addr(packet, failed_addr);
+                if (!bt_is_connected() && new_pair && bd_addr_cmp(current_device_addr, failed_addr) == 0)
+                    pairing_attempt_failed();
                 printf("[HCI] ACL connect failed status=0x%02X\n", status);
-                // gap_inquiry_start(30);
             }
             break;
         }
@@ -735,7 +916,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
         case HCI_EVENT_AUTHENTICATION_COMPLETE: {
             const uint8_t status = hci_event_authentication_complete_get_status(packet);
             const hci_con_handle_t handle = hci_event_authentication_complete_get_connection_handle(packet);
-            if (handle != acl_handle) break;
+            if (handle != acl_handle || hid_setup_retiring || hid_channels_failed) break;
             printf("[HCI] Authentication complete handle=0x%04X status=0x%02X\n", handle, status);
             if (status != ERROR_CODE_SUCCESS) {
                 link_encrypted = false;
@@ -744,9 +925,9 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                     printf("[HCI] Authentication rejected, drop stored key for %s\n", bd_addr_to_str(current_device_addr));
                     gap_drop_link_key_for_bd_addr(current_device_addr);
                 }
-                bt_disconnect();
+                retire_hid_setup();
                 manual_power_note_activity();
-                gap_inquiry_start(30);
+                if (!pairing_window_open) gap_inquiry_start(30);
             } else {
                 hci_send_cmd(&hci_set_connection_encryption, handle, 1);
             }
@@ -757,21 +938,14 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             const uint8_t status = hci_event_encryption_change_get_status(packet);
             const hci_con_handle_t handle = hci_event_encryption_change_get_connection_handle(packet);
             const uint8_t enabled = hci_event_encryption_change_get_encryption_enabled(packet);
-            if (handle != acl_handle) break;
-            link_encrypted = status == ERROR_CODE_SUCCESS && enabled;
+            if (handle != acl_handle || hid_setup_retiring || hid_channels_failed) break;
             printf("[HCI] Encryption change handle=0x%04X status=0x%02X enabled=%u\n", handle, status, enabled);
-            if (status == ERROR_CODE_SUCCESS && enabled) {
-                printf("[L2CAP] Open HID channels\n");
-                if (new_pair) {
-                    if (hid_control_cid == 0) {
-                        l2cap_create_channel(l2cap_packet_handler, current_device_addr, PSM_HID_CONTROL, MTU_CONTROL,
-                                             &hid_control_cid);
-                    } else if (hid_interrupt_cid == 0) {
-                        l2cap_create_channel(l2cap_packet_handler, current_device_addr, PSM_HID_INTERRUPT,
-                                             MTU_INTERRUPT,
-                                             &hid_interrupt_cid);
-                    }
-                }
+            if (status != ERROR_CODE_SUCCESS || !enabled) {
+                retire_hid_setup();
+            } else if (!link_encrypted) {
+                link_encrypted = true;
+                arm_hid_setup_timer();
+                advance_hid_setup();
             }
             break;
         }
@@ -781,6 +955,10 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             hci_event_connection_request_get_bd_addr(packet, addr);
             const uint32_t cod = hci_event_connection_request_get_class_of_device(packet);
             printf("[HCI] Incoming ACL request from %s cod=0x%06x\n", bd_addr_to_str(addr), (unsigned int) cod);
+            if (bt_is_connected() || ((device_found || new_pair) && bd_addr_cmp(current_device_addr, addr) != 0)) {
+                hci_send_cmd(&hci_reject_connection_request, addr, 0x0F);
+                break;
+            }
             if (bt_blacklist_contains(addr)) {
                 printf("[HCI] Rejecting connection from %s (MAC is on persistent blacklist; re-pair via PS+Share)\n", bd_addr_to_str(addr));
                 hci_send_cmd(&hci_reject_connection_request, addr, 0x0F);
@@ -799,6 +977,8 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                 hci_event_disconnection_complete_get_connection_handle(packet) != acl_handle ||
                 hci_event_disconnection_complete_get_status(packet) != ERROR_CODE_SUCCESS) break;
             if (!hid_channels_failed) reset_disconnected_hid();
+            cancel_setup_timers();
+            pending_control_cid = pending_interrupt_cid = 0;
 #if !ENABLE_SERIAL
             // Hide the USB device when no controller is paired, whenever the host is awake --
             // even with wake on -- so it leaves DS4Windows/the host cleanly. Keep it on the bus
@@ -834,8 +1014,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             gap_connectable_control(1);
             gap_discoverable_control(1);
             const uint8_t reason = hci_event_disconnection_complete_get_reason(packet);
-            device_found = false;
-            new_pair = false;
+            pairing_attempt_failed();
             acl_handle = HCI_CON_HANDLE_INVALID;
             check_dse = true;
             link_encrypted = false;
@@ -862,8 +1041,6 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             // on the last connection would stay marked as fired and stay quiet.
             battery_notify_on_disconnect();
             printf("[HCI] Disconnected reason=0x%02X\n", reason);
-            // gap_inquiry_start(30);
-            // bt_inquiring = true;
             break;
         }
 
@@ -878,11 +1055,76 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
     }
 }
 
+static void finish_hid_setup() {
+    new_pair = false;
+    device_found = false;
+    pairing_window_open = false;
+    pairing_search_pending = false;
+    // Latency: set an automatic flush timeout on the ACL link so
+    // haptic/output packets that can't get on-air within a few BT
+    // slots are DROPPED rather than retransmitted late. A stale
+    // haptic packet arriving late feels worse (laggy/jittery) than
+    // a momentary gap, so for a real-time haptic stream this trades
+    // rare tiny dropouts for lower worst-case latency and less
+    // jitter — closer to USB's fixed cadence. Units are 0.625 ms;
+    // configurable via bt_flush_timeout (0 = default/infinite).
+    if (acl_handle != HCI_CON_HANDLE_INVALID) {
+        const uint16_t ft = get_config().bt_flush_timeout;
+        if (ft > 0) {
+            hci_send_cmd(&hci_write_automatic_flush_timeout, acl_handle, ft);
+            printf("[L2CAP] Set automatic flush timeout: %u (%.2f ms)\n", ft, ft * 0.625f);
+        }
+        // QoS setup: request the baseband schedule this link with a
+        // tight, consistent service interval (lower latency / less
+        // poll jitter) — the lever that targets BT slot scheduling
+        // directly. Guaranteed service, token rate sized for the
+        // haptic stream, latency from config (us). 0 = don't request.
+        const uint16_t qos_lat_us = get_config().bt_qos_latency_us;
+        if (qos_lat_us > 0) {
+            // flags=0, service_type=2 (Guaranteed), token_rate=8000 B/s,
+            // peak_bw=8000 B/s, latency=qos_lat_us, delay_var=qos_lat_us
+            hci_send_cmd(&hci_qos_setup, acl_handle, 0, 2,
+                         8000, 8000, (uint32_t)qos_lat_us, (uint32_t)qos_lat_us);
+            printf("[L2CAP] QoS setup requested: latency=%u us\n", qos_lat_us);
+        }
+    }
+    // Successful pair removes this specific MAC from the persistent
+    // blacklist (treated as user-explicit re-pair in PS+Share mode).
+    bt_blacklist_remove(current_device_addr);
+
+    if (!get_config().disable_pico_led) {
+        cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, true);
+    }
+    inactive_time = get_absolute_time();
+    idle_touch_anchor[0] = idle_touch_anchor[1] = {};
+
+    printf("Init DualSense\n");
+
+    // 初始化手柄状态
+    state_init();
+    uint8_t report32[142]{};
+    report32[0] = 0x32;
+    report32[1] = 0x10; // reportSeqCounter
+    report32[2] = 0x10 | 0 << 6 | 1 << 7;
+    report32[3] = 0x3f; // 63 bytes
+    state_set(report32 + 4,sizeof(SetStateData));
+    bt_write(report32, sizeof(report32));
+
+    const auto mtu = l2cap_get_remote_mtu_for_local_cid(hid_interrupt_cid);
+    printf("[L2CAP] Remote Interrupt MTU: %d\n",mtu);
+
+    wake_on_bt_connect();
+
+    gap_connectable_control(false);
+    gap_discoverable_control(false);
+    init_feature();
+}
+
 static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size) {
     (void) channel;
 
     if (packet_type == L2CAP_DATA_PACKET) {
-        if (hid_channels_failed || packet == nullptr || size == 0) return;
+        if (hid_setup_retiring || hid_channels_failed || packet == nullptr || size == 0) return;
         if (channel == hid_interrupt_cid) {
             if (size < 2) return;
             // printf("[L2CAP] HID Interrupt data len=%u\n", size);
@@ -953,12 +1195,13 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
     const uint8_t event_type = hci_event_packet_get_type(packet);
     switch (event_type) {
         case L2CAP_EVENT_CHANNEL_OPENED: {
-            if (hid_channels_failed || !bt_is_connected() ||
+            if (hid_setup_retiring || hid_channels_failed || !bt_is_connected() ||
                 l2cap_event_channel_opened_get_handle(packet) != acl_handle) break;
             const uint8_t status = l2cap_event_channel_opened_get_status(packet);
             const uint16_t local_cid = l2cap_event_channel_opened_get_local_cid(packet);
+            const uint16_t psm = l2cap_event_channel_opened_get_psm(packet);
+            if (!consume_hid_open(psm, local_cid)) break;
             if (status == 0) {
-                const uint16_t psm = l2cap_event_channel_opened_get_psm(packet);
                 if (psm == PSM_HID_CONTROL) {
                     printf("[L2CAP] HID Control opened cid=0x%04X\n", local_cid);
                     hid_control_cid = local_cid;
@@ -971,72 +1214,12 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
                     hid_interrupt_cid = local_cid;
                     hid_interrupt_open = true;
 
-                    // Latency: set an automatic flush timeout on the ACL link so
-                    // haptic/output packets that can't get on-air within a few BT
-                    // slots are DROPPED rather than retransmitted late. A stale
-                    // haptic packet arriving late feels worse (laggy/jittery) than
-                    // a momentary gap, so for a real-time haptic stream this trades
-                    // rare tiny dropouts for lower worst-case latency and less
-                    // jitter — closer to USB's fixed cadence. Units are 0.625 ms;
-                    // configurable via bt_flush_timeout (0 = default/infinite).
-                    if (acl_handle != HCI_CON_HANDLE_INVALID) {
-                        const uint16_t ft = get_config().bt_flush_timeout;
-                        if (ft > 0) {
-                            hci_send_cmd(&hci_write_automatic_flush_timeout, acl_handle, ft);
-                            printf("[L2CAP] Set automatic flush timeout: %u (%.2f ms)\n", ft, ft * 0.625f);
-                        }
-                        // QoS setup: request the baseband schedule this link with a
-                        // tight, consistent service interval (lower latency / less
-                        // poll jitter) — the lever that targets BT slot scheduling
-                        // directly. Guaranteed service, token rate sized for the
-                        // haptic stream, latency from config (us). 0 = don't request.
-                        const uint16_t qos_lat_us = get_config().bt_qos_latency_us;
-                        if (qos_lat_us > 0) {
-                            // flags=0, service_type=2 (Guaranteed), token_rate=8000 B/s,
-                            // peak_bw=8000 B/s, latency=qos_lat_us, delay_var=qos_lat_us
-                            hci_send_cmd(&hci_qos_setup, acl_handle, 0, 2,
-                                         8000, 8000, (uint32_t)qos_lat_us, (uint32_t)qos_lat_us);
-                            printf("[L2CAP] QoS setup requested: latency=%u us\n", qos_lat_us);
-                        }
-                    }
-                    // Successful pair removes this specific MAC from the persistent
-                    // blacklist (treated as user-explicit re-pair in PS+Share mode).
-                    bt_blacklist_remove(current_device_addr);
-
-                    if (!get_config().disable_pico_led) {
-                        cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, true);
-                    }
-                    inactive_time = get_absolute_time();
-                    idle_touch_anchor[0] = idle_touch_anchor[1] = {};
-
-                    printf("Init DualSense\n");
-
-                    // 初始化手柄状态
-                    state_init();
-                    uint8_t report32[142]{};
-                    report32[0] = 0x32;
-                    report32[1] = 0x10; // reportSeqCounter
-                    report32[2] = 0x10 | 0 << 6 | 1 << 7;
-                    report32[3] = 0x3f; // 63 bytes
-                    state_set(report32 + 4,sizeof(SetStateData));
-                    bt_write(report32, sizeof(report32));
-
-                    const auto mtu = l2cap_get_remote_mtu_for_local_cid(hid_interrupt_cid);
-                    printf("[L2CAP] Remote Interrupt MTU: %d\n",mtu);
-
-                    wake_on_bt_connect();
-
-                    gap_connectable_control(false);
-                    gap_discoverable_control(false);
-                    // tud_connect();
                 } else {
                     printf("[L2CAP] Unknown Channel psm: 0x%02X", psm);
                 }
 
-                if ((psm == PSM_HID_CONTROL || psm == PSM_HID_INTERRUPT) && hid_control_open && hid_interrupt_open)
-                    init_feature();
+                advance_hid_setup();
             } else {
-                const uint16_t psm = l2cap_event_channel_opened_get_psm(packet);
                 hid_control_cid = 0;
                 dse_on_disconnect();
                 while (queue_try_remove(&control_fifo, nullptr)) {}
@@ -1044,7 +1227,7 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
                 hid_control_open = hid_interrupt_open = false;
                 device_found = false;
                 printf("[L2CAP] Open failed psm=0x%04X status=0x%02X\n", psm, status);
-                bt_disconnect();
+                retire_hid_setup();
             }
             break;
         }
@@ -1053,6 +1236,20 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
             const uint16_t local_cid = l2cap_event_incoming_connection_get_local_cid(packet);
             const uint16_t psm = l2cap_event_incoming_connection_get_psm(packet);
             printf("[L2CAP] Incoming connection psm=0x%04X cid=0x%04X\n", psm, local_cid);
+            if (!bt_is_connected() || l2cap_event_incoming_connection_get_handle(packet) != acl_handle ||
+                hid_setup_retiring || hid_channels_failed || (psm != PSM_HID_CONTROL && psm != PSM_HID_INTERRUPT)) {
+                l2cap_decline_connection(local_cid);
+                break;
+            }
+            const bool control = psm == PSM_HID_CONTROL;
+            uint16_t &pending = control ? pending_control_cid : pending_interrupt_cid;
+            if (pending == local_cid) break;
+            if (pending || (control ? hid_control_open : hid_interrupt_open)) {
+                l2cap_decline_connection(local_cid);
+                break;
+            }
+            if (control) peer_opened_control = true;
+            pending = local_cid;
             l2cap_accept_connection(local_cid);
             break;
         }

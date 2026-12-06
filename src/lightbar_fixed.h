@@ -15,6 +15,7 @@ class LightbarFixed {
     Key queued_{};
     bool valid_ = false;
     bool setup_pending_ = true;
+    bool immediate_setup_sent_ = false;
     bool restore_pending_ = false;
     bool restore_prepared_ = false;
     uint8_t restore_r_ = 0, restore_g_ = 0, restore_b_ = 0;
@@ -33,6 +34,7 @@ class LightbarFixed {
 public:
     void reset() {
         valid_ = false; setup_pending_ = true; restore_pending_ = false;
+        immediate_setup_sent_ = false;
         restore_prepared_ = false; host_release_ = host_setup_pending_ = false;
         host_color_valid_ = sent_color_valid_ = false;
         host_cleared_ = default_color_due_ = false;
@@ -51,7 +53,11 @@ public:
             restore_pending_ |= host_color_valid_;
             restore_prepared_ = false;
         }
-        if (size > 41 && (data[38] & 2)) {
+        // Some hosts attach Setup=2 to every RGB write, even during trigger updates.
+        const bool has_setup = size > 41 && (data[38] & 2);
+        const bool redundant_setup = has_setup && data[41] == 2 && writes_color &&
+            default_mode && immediate_setup_sent_ && !releases && !host_release_ && !host_setup_pending_;
+        if (has_setup && !redundant_setup) {
             host_setup_pending_ = true; host_setup_ = data[41]; restore_prepared_ = false;
             if (data[41] == 2) restore_pending_ = true;
         }
@@ -130,6 +136,8 @@ public:
     void accepted(const uint8_t *data, bool off, bool fixed, uint8_t r, uint8_t g, uint8_t b,
                   bool restore_report = false) {
         const Key next = key(off, fixed, r, g, b);
+        if (data[1] & 8) immediate_setup_sent_ = false;
+        else if (data[38] & 2) immediate_setup_sent_ = data[41] == 2;
         if (!next.mode && !host_color_valid_ && (data[1] & 4) && !restore_report)
             restore_pending_ = true;
         if (data[1] & 4) {

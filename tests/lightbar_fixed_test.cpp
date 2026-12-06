@@ -102,6 +102,31 @@ int main() {
     // Repeated identical game colours must not create periodic control traffic.
     memset(host,0,63);host[1]=4;
     for(int i=0;i<1000;i++) { p.host_update(host,63);assert(!p.pending(false,false,0,0,0)); }
+    // DelusionFix combines RGB and Setup=2 with trigger updates.
+    auto send_host = [&](bool setup_expected) {
+        p.host_update(host,63);
+        memcpy(report,host,63);
+        p.apply(report,false,false,0,0,0);
+        assert(bool(report[38]&2)==setup_expected);
+        assert(report[0]==host[0] && report[10]==host[10]);
+        if (!setup_expected) assert((report[1]&4) && report[44]==host[44]);
+        p.accepted(report,false,false,0,0,0,p.is_restore_report(report));
+    };
+    p.reset();
+    host[0]=4;host[10]=5;host[38]=2;host[41]=2;host[44]=90;
+    send_host(true);
+    for (int i=0;i<100;i++) {
+        host[10]=static_cast<uint8_t>(i);
+        send_host(false);
+    }
+    host[44]=140;send_host(false);
+    host[41]=1;send_host(true); // A different setup can invalidate the previous one.
+    host[41]=2;send_host(true);
+    host[1]=0;send_host(true); // Explicit setup-only requests still reach the pad.
+    host[1]=12;send_host(true); // A release must never be suppressed.
+    assert(report[1]&8);
+    host[1]=4;send_host(true); // Re-enable after release.
+    send_host(false);
     p.reset();assert(!p.pending(false,false,0,0,0));
 
     // Connection setup precedes startup blue even with no host write.

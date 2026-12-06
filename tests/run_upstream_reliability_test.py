@@ -233,6 +233,8 @@ code+='void receive_control(uint8_t *packet,uint16_t size) {\n'+control+'}\n'
 start=bt.index('void bt_macro_power_off_task(bool requested)')
 end=bt.index('\n}',bt.index('void init_feature()',start))+2
 code+=bt[start:end]+'\n'
+code+='bool hid_setup_retiring=false,hid_channels_failed=false,pairing_window_open=false;\n'
+code+='void retire_hid_setup(){hid_setup_retiring=true;link_encrypted=false;bt_disconnect();}\n'
 code+=callback+'\nvoid auth(uint8_t *packet) {switch(6) {\n'+auth+'}}\n'
 code+='\n#define printf link_key_log\nvoid request_link_key(uint8_t *packet) {switch(HCI_EVENT_LINK_KEY_REQUEST) {\n'+link_key+'}}\n#undef printf\n'
 code+=failure+'\n'
@@ -301,8 +303,9 @@ int main() {
  uint8_t cmd[]={0x66,1};tud_hid_set_report_cb(0,0x80,3,cmd,2);assert(commands==1);
  tud_hid_set_report_cb(0,0x60,3,p,2);assert(features==1);
  uint8_t event[]={8,7};auth(event);assert(!drops&&disconnects==1&&searches==1&&graces==1&&!link_encrypted);
- event[0]=5;auth(event);event[0]=6;auth(event);assert(drops==2&&searches==3);
- event[0]=0;auth(event);assert(encrypts==1&&disconnects==3);
+ event[0]=5;auth(event);assert(!drops&&disconnects==1); // Late rejection after retirement.
+ hid_setup_retiring=false;auth(event);hid_setup_retiring=false;event[0]=6;auth(event);assert(drops==2&&searches==3);
+ hid_setup_retiring=false;event[0]=0;auth(event);assert(encrypts==1&&disconnects==3);
  event[1]=8;event[0]=5;auth(event);assert(drops==2&&disconnects==3);
  const int prior_disconnects=disconnects;
  connection_type=0;

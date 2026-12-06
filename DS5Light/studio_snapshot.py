@@ -1,9 +1,19 @@
 """One serialized, bounded read; version fields match the original portal."""
 from studio_i18n import text as _ui_tr
 import time
-from studio_slots import devices,_DEVICE_LOCK
+from studio_slots import devices,_DEVICE_LOCK,studio_features
 from studio_settings_protocol import SettingsClient
 from device_binding import resolve_hid
+
+def snapshot_error_text(error):
+    detail = str(error)
+    stage = getattr(error, 'studio_snapshot_stage', None)
+    if stage is None:
+        return detail
+    hint = ''
+    if stage in ('Studio 장치 검색 완료 · 설정 HID 열기 실패', '설정 HID 열기 완료 · 펌웨어 정보 조회 실패'):
+        hint = ' · ' + _ui_tr('설정 웹 페이지와 다른 관리 앱을 닫고 다시 시도하세요.')
+    return _ui_tr(stage) + hint + (' · ' + detail if detail else '')
 
 def identity_fields(client):
     # The portal reads field 0 as u16, but config.h and bulk replies store u8.
@@ -31,12 +41,25 @@ def snapshot(preferred,cancel=lambda:False,binding=None,deadline=None):
     identity=binding.snapshot() if binding is not None else None
     known=identity is not None and (identity.hid_path is not None or identity.serial or identity.container_id)
     target=binding.resolve_hid(rows) if known else resolve_hid(rows,path=preferred,allow_unique=preferred is None)
-    if target is None and not known and preferred is None and rows:return dict(rows=rows,choose=True)
+    if target is None and not known and preferred is None and rows:
+        # Only select an unambiguous Studio interface. The normal version and
+        # profile requests below must succeed before publishing its identity.
+        candidates = []
+        for row in rows:
+            if cancel():raise RuntimeError(_ui_tr('Studio 작업 취소됨'))
+            features = studio_features(row['path'])
+            if features is None:
+                return dict(rows=rows,choose=True)
+            if {0x80, 0x81, 0x84} <= features:
+                candidates.append(row)
+        if len(candidates) != 1:return dict(rows=rows,choose=True)
+        target = candidates[0]
     wait_deadline=min(time.monotonic()+3,deadline) if deadline is not None else time.monotonic()+3
     while not _DEVICE_LOCK.acquire(timeout=.1):
         if cancel():raise RuntimeError(_ui_tr('Studio 작업 취소됨'))
         if time.monotonic()>=wait_deadline:raise RuntimeError(_ui_tr('Studio 조회 대기 시간 초과 · 다른 작업이 끝난 뒤 새로 고침을 누르세요.'))
     device=None
+    stage = 'Studio 장치 검색 완료 · 설정 HID 열기 실패'
     try:
         open_deadline=min(time.monotonic()+1.5,deadline) if deadline is not None else time.monotonic()+1.5
         original=target or {}
@@ -75,11 +98,16 @@ def snapshot(preferred,cancel=lambda:False,binding=None,deadline=None):
             return dict(rows=rows,choose=True)
         client=SettingsClient(device,cancel=cancel)
         client.deadline=min(time.monotonic()+8,deadline) if deadline is not None else time.monotonic()+8
+        stage = '설정 HID 열기 완료 · 펌웨어 정보 조회 실패'
         version,cfg=identity_fields(client)
+        stage = '펌웨어 정보 조회 완료 · 현재 프로필 조회 실패'
         before=client.profile(include_revision=True)
+        stage = '현재 프로필 조회 완료 · 설정값 읽기 실패'
         values,unsupported=client.read_fields()
+        stage = '설정값 읽기 완료 · 프로필 재확인 실패'
         after=client.profile(include_revision=True)
         if before!=after:raise RuntimeError(_ui_tr('조회 중 프로필이 변경되었습니다. 새로 고침을 누르세요.'))
+        stage = '프로필 재확인 완료 · 장치 상태 조회 실패'
         profile=dict(after,auto_haptics_enable=values.get('auto_haptics_enable'),device_serial=target.get('serial_number'),device_row=target)
         profile.update({key:values[key] for key in ('mix_native_level','ah_dsp_source',
                                                    'auto_mute_mix','auto_mute_replace') if key in values})
@@ -99,6 +127,10 @@ def snapshot(preferred,cancel=lambda:False,binding=None,deadline=None):
         if client.deadline-time.monotonic()>=.5:
             profile['controller_ready']=client.controller_ready()
         return dict(rows=rows,usb_serial=usb_serial,dock=dock,path=target['path'],standby=standby,values=values,unsupported=unsupported,profile=profile,version=version,cfg=cfg)
+    except (OSError, RuntimeError, ValueError) as exc:
+        if not cancel():
+            exc.studio_snapshot_stage = stage
+        raise
     finally:
         try:
             if device is not None:device.close()

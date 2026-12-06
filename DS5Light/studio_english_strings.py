@@ -5044,5 +5044,13 @@ EN.update({
     '중단된 슬롯 저장값 일치': 'The interrupted slot matches the requested settings',
     '중단된 슬롯 저장값 불일치': 'The interrupted slot differs from the requested settings',
     '복원 중 외부에서 설정이 변경되었습니다.': 'Settings changed outside the app during restore.',
+    'Studio를 찾지 못했습니다. 패드 페어링, USB 연결, HidHide 설정을 확인하세요.': 'Studio not found. Check controller pairing, USB and HidHide settings.',
+    '설정 웹 페이지와 다른 관리 앱을 닫고 다시 시도하세요.': 'Close the settings page and other controller utilities, then retry.',
+    'Studio 장치 검색 완료 · 설정 HID 열기 실패': 'Studio device search completed · Could not open settings HID',
+    '설정 HID 열기 완료 · 펌웨어 정보 조회 실패': 'Settings HID opened · Could not read firmware information',
+    '펌웨어 정보 조회 완료 · 현재 프로필 조회 실패': 'Firmware query completed · Could not read the active profile',
+    '현재 프로필 조회 완료 · 설정값 읽기 실패': 'Active profile read · Could not read settings',
+    '설정값 읽기 완료 · 프로필 재확인 실패': 'Settings read · Could not verify the active profile',
+    '프로필 재확인 완료 · 장치 상태 조회 실패': 'Active profile verified · Could not read device status',
     '외부 설정을 덮어쓰지 않도록 복구를 중지했습니다.': 'Recovery stopped to preserve settings changed outside the app.',
 })

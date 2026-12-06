@@ -1,3 +1,27 @@
+# v1.2.7
+
+### English
+
+Use `DS5Light-win-x64-v1.2.7.zip` with `ds5-studio-light_v58.uf2` for Raspberry Pi Pico 2 W.
+
+- **Bluetooth pairing and reconnection.** Studio retries failed pairing attempts within a bounded search window and recovers from incomplete encrypted HID setup.
+- **Pico USB and Studio discovery.** Studio retries USB enumeration once if the active controller interface fails to mount. DS5Light can select an unambiguous Studio HID interface and reports which stage failed when reading firmware, profile, or settings.
+- **DualSense output.** Studio avoids repeating redundant lightbar setup commands during RGB updates and reports microphone availability after the decoder is ready.
+- **App status.** DS5Light clears the filter error status when processing recovers.
+
+**If you’re using DS5Light for the first time or upgrading from a version earlier than v1.2.2**, we strongly recommend applying the updated Mix or Replace preset under **Studio settings → Profile slots → Recommended presets** before using audio haptics. Back up the destination slot before saving. Haptic strength depends on Windows and game volume.
+
+### 한국어
+
+Windows 앱 `DS5Light-win-x64-v1.2.7.zip`과 Raspberry Pi Pico 2 W용 펌웨어 `ds5-studio-light_v58.uf2`를 함께 사용하세요.
+
+- **블루투스 페어링·재연결.** 정해진 검색 시간 안에서 실패한 페어링을 다시 시도하고, 암호화된 HID 연결 설정이 끝나지 않았을 때 복구합니다.
+- **Pico USB·Studio 장치 인식.** 활성 컨트롤러의 USB 인식이 완료되지 않으면 한 번 더 연결을 시도합니다. 앱은 Studio 설정용 HID가 하나로 확인되면 자동으로 선택하고, 펌웨어·프로필·설정 조회가 어느 단계에서 실패했는지 표시합니다.
+- **DualSense 출력.** RGB 갱신 중 중복 라이트바 설정 명령을 줄이고, 마이크 디코더가 준비된 뒤 마이크 사용 가능 상태를 알립니다.
+- **앱 상태 표시.** 오디오 필터 처리가 복구되면 이전 오류 표시를 해제합니다.
+
+**처음 사용하거나 v1.2.2보다 오래된 버전에서 업그레이드하는 경우**, 오디오햅틱을 사용하기 전에 **Studio 설정 → 프로필 슬롯 → 추천 프리셋**에서 변경된 믹스 또는 대체 프리셋을 다시 적용할 것을 강력히 권장합니다. 저장하기 전에 대상 슬롯을 백업하세요. 햅틱 세기는 Windows와 게임 음량의 영향을 받습니다.
+
 # v1.2.6
 
 ### English

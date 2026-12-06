@@ -334,6 +334,11 @@ uint32_t now=0;
 unsigned connects=0, disconnects=0;
 uint32_t get_absolute_time(){return now;}
 uint32_t to_ms_since_boot(uint32_t value){return value;}
+bool mounted=true, suspended=false;
+bool tud_mounted(){return mounted;}
+bool tud_suspended(){return suspended;}
+bool wake_host_is_suspended(){return suspended;}
+bool bt_is_ready(){return true;}
 void tud_connect(){++connects;}
 void tud_disconnect(){++disconnects;}
 uint8_t board_usb_get_serial(uint16_t *,uint8_t){return 0;}
@@ -405,6 +410,11 @@ int main() {
  assert(tud_hid_descriptor_report_cb(0)==xinput_settings_report);
  is_dse=true;restore_full_usb_identity();
  assert(!usb_reconnect_pending()&&product()==u"DualSense Wireless Controller");
+ mounted=false;suspended=true;now=7000;usb_reconnect_task();assert(!usb_reconnect_pending());
+ suspended=false;now=11999;usb_reconnect_task();assert(!usb_reconnect_pending());
+ now=12000;usb_reconnect_task();assert(usb_reconnect_pending());
+ now=12250;usb_reconnect_task();now=22000;usb_reconnect_task();assert(!usb_reconnect_pending());
+ puts("PASS: one mount retry with suspend protection");
  puts("PASS: descriptors remain consistent before SET_CONFIG, late DS/Edge upgrade, idle wake and XInput");
 }
 """)
@@ -496,6 +506,8 @@ run('mic-mute',r"""
 #include <cstring>
 #include <cassert>
 #include <cstdio>
+#include <atomic>
+std::atomic<bool> mic_decoder_ready{true};
 constexpr int MIC_FRAMES=480;
 struct mic_decode_element{uint32_t generation;int16_t data[480];uint16_t len;};
 uint32_t mic_stream_generation=0, mic_now_mock=0;
@@ -531,15 +543,18 @@ int main(){process();assert(captured[0]==1&&captured[1]==1&&captured[959]==480);
  mic_add_queue(incoming,sizeof(incoming));assert(!mic_fifo.count);
  config.disable_mic=false;++mic_stream_generation;write_limit=1920;process();assert(captured[0]==1);
  mic_add_queue(incoming,sizeof(incoming));assert(mic_fifo.count==1);
+ mic_decoder_ready=false;capture_bytes=0;assert(!audio_mic_active());process();mic_add_queue(incoming,sizeof(incoming));assert(!capture_bytes&&mic_fifo.count==1);
  puts("PASS: USB mic gain/mute, partial writes, policy toggles, close/reopen, bounded pending age");}
 """)
 
 s=(root/'src/audio.cpp').read_text(encoding='utf-8')
-idle=s[s.index('    if (connected && link_changed && mic_active)'):s.index('    // Mic playback')]
+idle=s[s.index('    static bool reported_decoder_ready'):s.index('    // Mic playback')]
 run('audio-idle',r"""
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <atomic>
+std::atomic<bool> mic_decoder_ready{false};
 bool connected=false,link_changed=false,discard_usb=false,headset_state_known=true,mic_active=true;
 bool bt_is_ready(){return connected;}
 unsigned mic_stream_generation=0,mic_fifo=0,mic_decode_fifo=0,usb_bytes=0,clears=0,mic_clears=0,status_updates=0;
@@ -565,6 +580,7 @@ int main(){
  tick();assert(mic_clears==2&&status_updates==1);
  audio_mic_policy_changed();assert(mic_clears==3&&status_updates==2);
  assert(!g_oled_ah_input_peak&&!g_oled_ah_output_peak);
+ mic_decoder_ready=true;tick();tick();assert(status_updates==3);
  puts("PASS: disconnect resets once; late mic frames and new USB bytes still discarded");
 }
 """)

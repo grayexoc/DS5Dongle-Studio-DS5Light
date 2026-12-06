@@ -451,6 +451,7 @@ class Engine:
 
                 super().__init__(stream, output=bool(kwargs.get("output")))
                 self.kwargs=kwargs
+                self.status_before_filter_error = None
                 owned_streams[:]=[item for item in owned_streams if not item.closed]
                 owned_streams.append(self)
 
@@ -534,6 +535,7 @@ class Engine:
 
                 engine._check(); diagnose=engine.diagnostics_enabled; start=time.perf_counter() if diagnose else 0.
 
+                filter_failed = False
                 if engine.studio_live:
                     out = data
                 else:
@@ -544,6 +546,9 @@ class Engine:
 
                     except Exception as exc:
 
+                        filter_failed = True
+                        if self.status_before_filter_error is None:
+                            self.status_before_filter_error = engine.status
                         engine.errors+=1; engine.status=_ui_tr('필터 오류: 무음 ')+str(exc); out=bytes(len(data))
 
                     if diagnose: engine.times.append((time.perf_counter()-start)*1000)
@@ -571,6 +576,10 @@ class Engine:
                         engine.output_wait_reason=_ui_tr('오디오 전송 실패 · 출력 장치 연결 상태를 확인하세요'); engine._waiting(); raise
 
                 if diagnose: engine.latency_samples['output_write_wait_ms'].append((time.perf_counter()-submitted)*1000)
+
+                if self.status_before_filter_error is not None and not filter_failed:
+                    engine.status = self.status_before_filter_error
+                    self.status_before_filter_error = None
 
                 engine.blocks+=1
 

@@ -7,9 +7,42 @@ from studio_backup import backup_all
 from studio_fields import FIELDS
 from studio_scope import EDITABLE,LIGHTBAR_FIELDS,OPTIONAL_FIELDS
 from studio_settings_protocol import SettingsClient,encode
-from studio_snapshot import snapshot
+from studio_snapshot import snapshot, snapshot_error_text
 
 class ReadTests(unittest.TestCase):
+    def test_snapshot_stage_preserves_original_error_and_cancel(self):
+        for method, ko, en in (
+                ('identity', '설정 HID 열기 완료', 'Settings HID opened'),
+                ('profile', '펌웨어 정보 조회 완료', 'Firmware query completed'),
+                ('read_fields', '현재 프로필 조회 완료', 'Active profile read'),
+                ('cancel', None, None)):
+            with self.subTest(method=method):
+                cancelled = []
+                error = RuntimeError('cancelled') if method=='cancel' else TimeoutError('timeout')
+                def fail(*args, **kwargs):
+                    if method=='cancel':
+                        cancelled.append(True)
+                    raise error
+                client = Mock()
+                client.profile.return_value = dict(index=0)
+                identity = Mock(return_value=('v57',22))
+                target = identity if method=='identity' else client.profile if method=='cancel' else getattr(client,method)
+                target.side_effect = fail
+                with patch('studio_snapshot.devices',return_value=[dict(path=b'Pico')]), \
+                     patch('studio_snapshot.identity_fields',identity), \
+                     patch('studio_snapshot.SettingsClient',return_value=client),patch('hid.device'):
+                    with self.assertRaises(type(error)) as raised:
+                        snapshot(b'Pico',cancel=lambda:bool(cancelled))
+                self.assertIs(raised.exception,error)
+                for language,label in [('ko',ko),('en',en)]:
+                    with patch('localization.LANGUAGE',language):
+                        text=snapshot_error_text(error)
+                        if label is None:
+                            self.assertEqual(text,'cancelled')
+                        else:
+                            self.assertTrue(text.startswith(label), text)
+                            self.assertTrue(text.endswith('timeout'), text)
+
     def test_negative_optional_probe_returns_once_without_waiting_for_success_echo(self):
         d=Mock();d.send_feature_report.return_value=64
         d.get_feature_report.return_value=b'\x81\x66\x0c\x01\x00'+bytes(59)

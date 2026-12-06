@@ -139,6 +139,7 @@ static std::atomic<bool> audio_link_active{false};
 // 0=running, 1=request, 2=prepared (cancellable), 3=committed.
 static std::atomic<uint8_t> audio_stop_state{0};
 static std::atomic<bool> audio_worker_failed{false};
+static std::atomic<bool> mic_decoder_ready{false};
 static uint32_t last_audio_input_ms = 0;
 static bool audio_input_seen = false;
 static ProfileChime profile_chime;
@@ -393,7 +394,7 @@ void audio_diagnostic_usb_playback(uint8_t *data) {
 }
 
 bool audio_mic_active() {
-    return mic_active && !get_config().disable_mic;
+    return mic_active && !get_config().disable_mic && mic_decoder_ready.load(std::memory_order_acquire);
 }
 
 void update_mic_status() {
@@ -507,7 +508,12 @@ void __not_in_flash_func(audio_loop)() {
     }
 #endif
     if (reset_stream) playback_observation.mark_local_discard_complete();
-    if (connected && link_changed && mic_active) update_mic_status();
+    static bool reported_decoder_ready = false;
+    if (connected && mic_active) {
+        const bool ready = mic_decoder_ready.load(std::memory_order_acquire);
+        if (link_changed || ready != reported_decoder_ready) update_mic_status();
+        reported_decoder_ready = ready;
+    }
     if (!connected) {
         if (link_changed) {
             headset_state_known = false;
@@ -1154,7 +1160,7 @@ void __not_in_flash_func(audio_loop)() {
         // AND on the user not disabling the mic (config.disable_mic), so the
         // DualSense only streams mic audio -- and core1 only decodes it -- while
         // an app is recording. Other bits (speaker/haptics) stay enabled.
-        pkt[4] = (mic_active && !cfg.disable_mic) ? 0b11111111 : 0b11111110;
+        pkt[4] = audio_mic_active() ? 0b11111111 : 0b11111110;
         const auto buf_len = cfg.audio_buffer_length;
         pkt[5] = buf_len;
         pkt[6] = buf_len;
@@ -1379,7 +1385,9 @@ void __not_in_flash_func(core1_entry)() {
     resampler_audio.SetFeedMode(true);
     resampler_audio.Prealloc(2, 512, 480);
     decoder = opus_decoder_create(48000, MIC_CHANNELS, &error);
-    if (error != 0) {
+    if (error == OPUS_OK && decoder != nullptr) {
+        mic_decoder_ready.store(true, std::memory_order_release);
+    } else {
         printf("[Audio] OpusDecoder create failed\n");
     }
 

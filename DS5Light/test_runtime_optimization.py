@@ -107,7 +107,7 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(Engine(process_pid=123).transport_frames,240)
     def test_invalid_block_rejected(self):
         with self.assertRaises(ValueError):Engine(transport_frames=120)
-    def run_transport(self,fail_small=False,fail_all=False,diagnostics=True,frame_delta=0):
+    def run_transport(self,fail_small=False,fail_all=False,diagnostics=True,frame_delta=0,exercise=None):
         e=Engine(controls=Controls(bypass=True),transport_frames=240);e.diagnostics_enabled=diagnostics;opened=[];writes=[];holder={}
         rows=[dict(index=0,name='PC Loopback',maxInputChannels=2,maxOutputChannels=0,defaultSampleRate=48000,isLoopbackDevice=True),
               dict(index=1,name='DualSense',maxOutputChannels=4,hostApi=1,endpoint_id='output')]
@@ -130,11 +130,32 @@ class TransportTests(unittest.TestCase):
                 holder['frames']=ns['FRAMES_PER_BUFFER'];p=module.PyAudio()
                 inp=p.open(input=True,input_device_index=0,rate=48000,channels=2,frames_per_buffer=240)
                 out=p.open(output=True,output_device_index=1,rate=48000,channels=4,frames_per_buffer=240)
-                data=inp.read(240);out.write(data*2)
+                data=inp.read(240)*2
+                if exercise:
+                    exercise(e,out,data)
+                else:
+                    out.write(data)
                 return 0
             ns={'run':run};return ns
         with patch('audio.devices',return_value=rows),patch('audio.pa.PyAudio',PA),patch('audio.original_namespace',side_effect=namespace):e._run()
         return e,opened,writes,holder
+    def test_filter_recovery_after_successful_output(self):
+        statuses = []
+        def exercise(engine, output, data):
+            statuses.append(engine.status)
+            with patch.object(engine.output_processor, 'process',
+                              side_effect=[ValueError('first'), ValueError('second'), bytes([42])*len(data)]):
+                for _ in range(3):
+                    output.write(data)
+                    statuses.append(engine.status)
+        engine, _, writes, _ = self.run_transport(exercise=exercise)
+        self.assertEqual(engine.errors, 2)
+        self.assertEqual(len(statuses), 4)
+        self.assertIn('first', statuses[1])
+        self.assertIn('second', statuses[2])
+        self.assertEqual(statuses[3], statuses[0])
+        self.assertEqual(writes, [bytes(1920), bytes(1920), bytes([42])*1920])
+
     def test_mismatched_capture_frame_count_never_reaches_output(self):
         for delta in (-1, 1):
             with self.subTest(delta=delta):

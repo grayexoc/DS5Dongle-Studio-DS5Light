@@ -2,7 +2,7 @@
 from studio_i18n import text as _ui_tr
 import time
 from studio_slots import devices,_DEVICE_LOCK
-from studio_snapshot import snapshot
+from studio_snapshot import snapshot, snapshot_error_text
 from studio_settings_protocol import SettingsClient
 from device_binding import resolve_hid
 
@@ -73,5 +73,5 @@ def wait_for_macros(path,serial,cancel,timeout=30,*,edge_binding=None,serial_hid
             if cancel.is_set():raise RuntimeError(_ui_tr('Studio 재연결 확인 취소됨')) from exc
             last_error=exc
     message=_ui_tr('Pico 재연결 확인 시간 초과 · 연결 후 새로 고침을 눌러 주세요.')
-    if last_error:message+=' '+str(last_error)
+    if last_error:message+=' '+snapshot_error_text(last_error)
     raise TimeoutError(message)
