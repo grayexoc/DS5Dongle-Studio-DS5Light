@@ -133,9 +133,9 @@ class ChannelMixer:
             # (at most 50 ms). No lookahead, no added audio buffering.
             overload=self._overload[:n]
             required=self._required[:n]
-            np.max(mixed,axis=1,out=overload)
+            np.maximum(mixed[:,0],mixed[:,1],out=overload)
             np.divide(overload,32767,out=overload)
-            np.min(mixed,axis=1,out=required)
+            np.minimum(mixed[:,0],mixed[:,1],out=required)
             np.negative(required,out=required)
             np.divide(required,32768,out=required)
             np.maximum(overload,required,out=overload)

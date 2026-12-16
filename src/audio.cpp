@@ -283,7 +283,7 @@ static void __not_in_flash_func(publish_speaker_block)(const float *samples, uin
     speaker_blocks[index].generation = generation;
     speaker_blocks[index].channels = channels;
     speaker_blocks[index].muted = muted;
-    memcpy(speaker_blocks[index].data, samples, sizeof(speaker_blocks[index].data));
+    if (!muted) memcpy(speaker_blocks[index].data, samples, sizeof(speaker_blocks[index].data));
     if (queue_is_full(&audio_fifo)) {
         uint8_t old;
         if (queue_try_remove(&audio_fifo, &old)) { ++g_speaker_stats.pcm_dropped; release_speaker_block(old); }
@@ -823,6 +823,7 @@ void __not_in_flash_func(audio_loop)() {
     last_hp_mode = hp_mode;
     last_hp_rear = dsp_rear;
     const float native_lvl = cfg.mix_native_level / 100.0f;
+    const bool use_native = actual_ch == 4 && (auto_mode == 0 || (auto_mode == 1 && native_lvl > 0.0f));
     const bool filter_native = auto_mode == 1 && native_lvl > 0.0f && cfg.mix_native_filter;
     if (!filter_native || reset_haptic_filters) native_lowpass.reset();
     const float rumble_str = cfg.rumble_haptic_strength / 100.0f;
@@ -875,8 +876,8 @@ void __not_in_flash_func(audio_loop)() {
         // (Windows/DS4Windows) there are no dedicated haptic channels.
         const float native_input_gain = auto_mode == 0 ? 1.0f : haptics_gain;
         float preserved_native_l = 0.0f, preserved_native_r = 0.0f;
-        float h_l = (actual_ch == 4) ? raw[i * 4 + 2] / 32768.0f * native_input_gain : 0.0f;
-        float h_r = (actual_ch == 4) ? raw[i * 4 + 3] / 32768.0f * native_input_gain : 0.0f;
+        float h_l = use_native ? raw[i * 4 + 2] / 32768.0f * native_input_gain : 0.0f;
+        float h_r = use_native ? raw[i * 4 + 3] / 32768.0f * native_input_gain : 0.0f;
 
         // Auto-haptics runs when the user enables it (mix/replace). Unlike
         // loteran, 2ch input does NOT force it on — so with auto-haptics OFF you
@@ -1051,8 +1052,10 @@ void __not_in_flash_func(audio_loop)() {
                 const float rl = (rumble_l / 255.0f) * rc_lo * rumble_str;
                 const float rr = (rumble_r / 255.0f) * rc_hi * rumble_str;
                 // Keep native amplitude; additional signals use remaining headroom.
-                preserved_native_l = clamp(h_l * native_lvl, -1.0f, 1.0f);
-                preserved_native_r = clamp(h_r * native_lvl, -1.0f, 1.0f);
+                if (use_native) {
+                    preserved_native_l = clamp(h_l * native_lvl, -1.0f, 1.0f);
+                    preserved_native_r = clamp(h_r * native_lvl, -1.0f, 1.0f);
+                }
                 h_l = al + rl;
                 h_r = ar + rr;
             }
@@ -1269,9 +1272,9 @@ static void __not_in_flash_func(encode_speaker_block)(const audio_raw_element &a
     WDL_ResampleSample *in_buf;
     int nframes = resampler_audio.ResamplePrepare(512, 2, &in_buf);
     if (nframes < 0 || nframes > 512 || in_buf == nullptr) { ++g_speaker_stats.encode_failed; return; }
-    for (int i = 0; i < nframes * 2; i++) {
-        in_buf[i] = audio_element.data[i];
-    }
+    // Muted blocks carry metadata only. Feed zeroes while the codec tail settles.
+    if (audio_element.muted) std::fill_n(in_buf, nframes * 2, 0.0f);
+    else std::copy_n(audio_element.data, nframes * 2, in_buf);
     static WDL_ResampleSample out_buf[480 * 2];
     if (resampler_audio.ResampleOut(out_buf, nframes, 480, 2) != 480) { ++g_speaker_stats.encode_failed; return; }
 

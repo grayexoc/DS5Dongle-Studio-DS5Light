@@ -1145,6 +1145,10 @@ void pico_cmd_set(uint8_t cmd_id, uint8_t const *buffer, uint16_t bufsize) {
 #if !DISABLE_SPEAKER_PROC
                     reply[57] = 1; // optional speaker pipeline counters
                     reply[58] = audio_diagnostic_route();
+                    const auto &audio_cfg = get_config();
+                    const bool mode_muted = (reply[11] == 1 && audio_cfg.auto_mute_mix) ||
+                                            (reply[11] == 2 && audio_cfg.auto_mute_replace);
+                    reply[9] |= 0x80 | (mute[0] ? 0x20 : 0) | (mode_muted ? 0x40 : 0);
 #endif
                     const uint32_t haptics_packet = audio_diagnostic_haptics_packet();
                     reply[59] = 1; // optional quantized haptic packet peaks
@@ -1159,6 +1163,8 @@ void pico_cmd_set(uint8_t cmd_id, uint8_t const *buffer, uint16_t bufsize) {
 #endif
                 } else if (buffer[0] == 3) {
                     reply[2] = 0; audio_diagnostic_usb_playback(reply + 9);
+                } else if (buffer[0] == 6) {
+                    reply[2] = 0; macro_snapshot(reply + 9);
                 }
             }
             pico_settings_reply.assign(reply, reply + sizeof(reply));
@@ -1183,7 +1189,7 @@ void pico_cmd_set(uint8_t cmd_id, uint8_t const *buffer, uint16_t bufsize) {
             uint8_t reply[63]{0x66, 0x20, 1, 1};
             if (bufsize >= 5) {
                 reply[4] = buffer[0]; memcpy(reply + 5, buffer + 1, 4);
-                if (buffer[0] == 0) { reply[2] = 0; reply[9] = 0x1f; }
+                if (buffer[0] == 0) { reply[2] = 0; reply[9] = 0x3f; }
                 else if (buffer[0] == 1) {
                     manual_power_note_activity(1000);
                     reply[2] = audio_profile_chime() ? 0 : 2;

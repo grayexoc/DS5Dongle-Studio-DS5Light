@@ -82,6 +82,21 @@ int main(){
  power.entry.gesture=GEST_STICK;assert(!macro_set_entry(0,power));
  fresh_device();assert(macro_set_entry(0,output(BTN_R3,MACRO_POWER_OFF,0)));enable_only(1);
  btn_r3(true);step(10);assert(macro_take_power_off());assert(!macro_inject_mask());
+ fresh_device();assert(macro_set_entry(0,output(BTN_R3,MACRO_GYRO_TOGGLE,MACRO_FLAG_HOLD)));enable_only(1);
+ assert(macro_set_entry(1,output(BTN_MUTE,MACRO_SHIFT_KEY,MACRO_FLAG_HOLD)));enable_only(3);
+ btn_r3(true);step(10);tick(80);assert(macro_gyro_paused()&&!macro_inject_mask());
+ rpt[RPT_BTN2]|=4;step(10);assert(macro_gyro_paused());
+ rpt[RPT_BTN2]&=~4;tick(80);assert(macro_gyro_paused());
+ uint8_t diag[20]{};macro_snapshot(diag);assert((diag[14]&2)&&diag[15]==1);
+ btn_r3(false);tick(80);btn_r3(true);step(10);assert(!macro_gyro_paused());
+ macro_reset();assert(!macro_gyro_paused());
+ fresh_device();assert(macro_set_entry(0,output(BTN_R3,MACRO_GYRO_PAUSE,0)));
+ assert(macro_set_entry(1,output(BTN_MUTE,MACRO_SHIFT_KEY,MACRO_FLAG_HOLD)));
+ enable_only(3);btn_r3(true);step(10);assert(macro_gyro_paused());
+ btn_r3(false);tick(80);macro_snapshot(diag);assert(diag[19]==1);
+ g_cfg.macro_disable=0xffffffffu;step(10);assert(!macro_gyro_paused());
+ fresh_device();assert(macro_set_entry(0,output(BTN_R3,MACRO_GYRO_RESUME,0)));
+ enable_only(1);btn_r3(true);step(10);assert(!macro_gyro_paused());
  // Shift storage survives commit/reload without altering the record format.
  fresh_device();auto shift=output(BTN_LEFT_FN,MACRO_SHIFT_KEY,6);
  assert(macro_set_entry(0,shift)&&macro_commit());macro_load();MacroRecord loaded{};macro_get(0,loaded);

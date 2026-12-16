@@ -7,6 +7,10 @@ constexpr uint8_t MACRO_PROFILE_FIRST = 23;
 constexpr uint8_t MACRO_PROFILE_LAST = 30;
 constexpr uint8_t MACRO_SHIFT_KEY = 31;
 constexpr uint8_t MACRO_POWER_OFF = 32;
+constexpr uint8_t MACRO_GYRO_TOGGLE = 33, MACRO_GYRO_PAUSE = 34, MACRO_GYRO_RESUME = 35;
+inline bool macro_is_gyro(uint8_t out) {
+    return out >= MACRO_GYRO_TOGGLE && out <= MACRO_GYRO_RESUME;
+}
 inline bool macro_is_profile(uint8_t out) {
     return out >= MACRO_PROFILE_FIRST && out <= MACRO_PROFILE_LAST;
 }

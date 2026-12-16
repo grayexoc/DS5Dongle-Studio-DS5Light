@@ -116,7 +116,10 @@ class OutputGain:
 
             self.limited_samples+=int(np.count_nonzero((y>32767)|(y<-32768)))
 
-        np.rint(y,out=y);np.clip(y,-32768,32767,out=y)
+        np.rint(y,out=y)
+        # Front is unchanged int16 and Rear was bounded above.
+        if rear_peak is None or not 0 <= rear_peak <= 32767:
+            np.clip(y,-32768,32767,out=y)
 
         pcm[:]=y
 

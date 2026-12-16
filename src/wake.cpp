@@ -252,6 +252,7 @@ extern "C" void tud_resume_cb(void) {
 }
 
 extern "C" void tud_mount_cb(void) {
+    mute[0] = 0;
     WAKE_DBG("tud_mount_cb state=%s", wake_state_name(state));
     macro_suspend(false);
     host_suspended = false;

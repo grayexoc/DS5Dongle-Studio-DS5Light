@@ -121,6 +121,8 @@ def decode_status(reply, firmware=b''):
         status.update(rear_left_peak=left, rear_right_peak=right, usb_audio_blocks=blocks)
     if reply[57] == 1:
         status['speaker_diagnostics'] = True
+        if flags & 0x80:
+            status.update(host_muted=bool(flags & 0x20), mode_muted=bool(flags & 0x40))
         status['output_route'] = {1: 'speaker', 2: 'headset'}.get(reply[58])
     if reply[59] == 1:
         status['haptic_packet_valid'] = bool(reply[62] & 1)
@@ -288,6 +290,17 @@ def speaker_settings(client, route=None):
     return values
 
 
+def speaker_reasons(status, settings):
+    reasons = []
+    if status.get('host_muted'):reasons.append('Windows 음소거')
+    if status.get('mode_muted'):reasons.append('모드 자동 음소거')
+    if settings.get('disable_speaker'):reasons.append('스피커 끔')
+    route = status.get('output_route')
+    if route in ('speaker','headset') and settings.get(route+'_volume') == 0:
+        reasons.append('출력 음량 0')
+    return reasons
+
+
 def speaker_block_reason(values, route=None):
     if values['disable_speaker']:
         return '듀얼센스 스피커 끄기가 켜져 있습니다. Studio 설정에서 해제한 뒤 시험하세요.'
@@ -300,18 +313,51 @@ def speaker_block_reason(values, route=None):
     return None
 
 
-def measure_reports(device, cancel, seconds=5):
+def axis_summary(samples):
+    # Only the PC-visible report is available. Never infer a physical fault.
+    rest=[v for t,v in samples if .4 <= t < 2]
+    sweep=[v for t,v in samples if 2 <= t < 10]
+    end=[v for t,v in samples if 11 <= t < 12]
+    if min(map(len,(rest,sweep,end))) < 20:
+        return {}
+    result={}
+    for label,i in (('L',0),('R',2)):
+        def offset(rows):
+            return math.hypot(*(statistics.fmean(v[k] for v in rows)-127.5 for k in (i,i+1)))
+        radii=[0.]*36
+        for v in sweep:
+            x,y=v[i]-127.5,v[i+1]-127.5
+            angle=int((math.atan2(y,x)+math.pi)*18/math.pi)%36
+            radii[angle]=max(radii[angle],math.hypot(x,y)/127.5)
+        coverage=sum(r>=.75 for r in radii)
+        result[label]=dict(center=offset(rest),jitter=math.hypot(*(statistics.pstdev(v[k] for v in rest)
+            for k in (i,i+1))),return_offset=offset(end),peak=max(radii)*100,coverage=coverage,
+            radial_error=statistics.fmean(abs(r-1) for r in radii)*100 if coverage==36 else None)
+        k=4+i//2
+        result[label+'2']=[min(v[k] for v in rest+sweep),max(v[k] for v in sweep)]
+    return result
+
+
+def measure_reports(device, cancel, seconds=5, *, axes_started=None):
     meter = ReportTiming()
     device.set_nonblocking(1)
     # Drop pre-existing host-buffered reports; bound draining even on a busy pad.
     for _ in range(256):
         if cancel.is_set() or not device.read(64):break
-    deadline = time.monotonic() + seconds
+    start = time.monotonic()
+    deadline = start + seconds
+    if axes_started:
+        samples=deque(maxlen=24000)
+        axes_started(start)
     while time.monotonic() < deadline and not cancel.is_set():
         raw = device.read(64)
-        if raw:meter.mark(raw, time.perf_counter())
+        if raw:
+            meter.mark(raw, time.perf_counter())
+            if axes_started and len(raw)>=11 and raw[0]==1:
+                samples.append((time.monotonic()-start,bytes(raw[1:7])))
         else:cancel.wait(.001)
     result=meter.snapshot()
+    if axes_started and not cancel.is_set():result['axes']=axis_summary(samples)
     result['cancelled']=cancel.is_set()
     return result
 
@@ -380,6 +426,8 @@ def run_output_test(device, kind, cancel, binding, identity, row=None, rumble_mo
             raise RuntimeError('현재 펌웨어는 일반 진동 세기·모드 비교를 지원하지 않습니다.')
     if not status['ready']:
         raise RuntimeError('시험 시작 안 됨 · 듀얼센스 연결 준비가 완료되지 않았습니다.')
+    if kind == 'speaker' and status.get('host_muted'):
+        raise RuntimeError('Windows에서 컨트롤러 오디오 음소거를 해제하세요.')
     if status['auto_haptics'] != 0:
         raise RuntimeError('시험 시작 안 됨 · 오디오햅틱 OFF인 Native 프로필을 선택하세요.')
     if status['audio_processing']:

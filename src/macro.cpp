@@ -72,6 +72,10 @@ static bool       g_loaded    = false;
 static bool       g_suspended = false;
 static uint32_t   g_pause_owner = 0;
 static uint32_t   g_pause_updated_ms = 0;
+static bool g_gyro_paused = false;
+static uint32_t g_held_rows = 0;
+static uint8_t g_last_action_row = 0;
+bool macro_gyro_paused() { return g_gyro_paused; }
 static bool g_shifted = false, g_layer_dirty = true;
 static uint32_t g_layer_disabled = 0xffffffffu, g_effective_disable = 0xffffffffu;
 static uint8_t g_action_request = 0;
@@ -110,6 +114,11 @@ uint32_t macro_shift_key() {
 }
 static void queue_action(const MacroEntry &entry) {
     if (g_action_request || g_profile_block) return;
+    if (macro_is_gyro(entry.out_btn)) {
+        g_gyro_paused = entry.out_btn == MACRO_GYRO_TOGGLE ? !g_gyro_paused :
+                        entry.out_btn == MACRO_GYRO_PAUSE;
+        return;
+    }
     g_action_request = entry.out_btn;
     g_profile_chime = (entry.flags & MACRO_FLAG_CHIME) != 0;
     g_profile_source = entry.chord;
@@ -409,8 +418,8 @@ bool macro_get(uint8_t idx, MacroRecord &out) {
 bool macro_set_entry(uint8_t idx, const MacroRecord &rec) {
     if (idx >= MACRO_COUNT) return false;
     if (!g_loaded) macro_load();
-    if (rec.entry.out_btn > MACRO_POWER_OFF ||
-        (rec.entry.out_btn == MACRO_POWER_OFF &&
+    if (rec.entry.out_btn > MACRO_GYRO_RESUME ||
+        (rec.entry.out_btn >= MACRO_POWER_OFF &&
          ((rec.entry.gesture & (GEST_MOTION | GEST_STICK)) || (rec.entry.flags & MACRO_FLAG_CHIME)))) return false;
     if (rec.entry.out_btn == MACRO_SHIFT_KEY &&
         (rec.entry.gesture || !rec.entry.chord ||
@@ -658,13 +667,19 @@ static void hold_task(const uint8_t *r, uint16_t len, uint32_t mask, uint32_t di
     g_sup_rstick = false;
     g_analog_l2  = 0;
     g_analog_r2  = 0;
+    g_held_rows = 0;
     g_mouse_btns = 0;   // scroll is NOT cleared here: it is a pending tick that
                         // main.cpp consumes, not a per-report state
     if (len < RPT_MIN_LEN) return;
 
     for (uint8_t i = 0; i < MACRO_COUNT; i++) {
         const MacroEntry &e = g_table.rec[i].entry;
-        if (!macro_is_enabled(disable, i)) { g_stick_latch[i] = 0; continue; }
+        if (!macro_is_enabled(disable, i)) {
+            if ((g_scroll_latch & (1u << i)) && (mask & e.chord) != e.chord)
+                g_scroll_latch &= ~(1u << i);
+            g_stick_latch[i] = 0;
+            continue;
+        }
         // Swipe click suppression is active for this layer, before gesture recognition.
         if ((e.gesture & GEST_VALID) && !(e.gesture & (GEST_MOTION | GEST_STICK)) && (e.flags & MACRO_FLAG_REPLACE))
             g_suppress |= BTN_TOUCHPAD | BTN_PAD_CLICK_LEFT | BTN_PAD_CLICK_RIGHT;
@@ -687,6 +702,7 @@ static void hold_task(const uint8_t *r, uint16_t len, uint32_t mask, uint32_t di
                 next |= (uint8_t) (1u << d);
                 if (e.out_btn == 0) hold_add_key(e.keys[d]);
             }
+            if (next) g_held_rows |= 1u << i;
             g_stick_latch[i] = next;
             // REPLACE alone centres the stick only while a direction is
             // engaged. With STICK_ALWAYS it is centred unconditionally, which
@@ -710,7 +726,8 @@ static void hold_task(const uint8_t *r, uint16_t len, uint32_t mask, uint32_t di
         // Mouse outputs never reach g_inject: that mask is indexed by the
         // T2Button enum and main.cpp walks it up to T2BTN_COUNT, so a value of
         // 11+ would either be ignored or, worse, alias a controller button.
-        if (macro_is_profile(e.out_btn) || e.out_btn == MACRO_POWER_OFF) {
+        g_held_rows |= 1u << i;
+        if (macro_is_profile(e.out_btn) || e.out_btn == MACRO_POWER_OFF || macro_is_gyro(e.out_btn)) {
             if (!(g_scroll_latch & (1u << i))) { g_scroll_latch |= 1u << i; queue_action(e); }
             if (e.flags & MACRO_FLAG_REPLACE) g_suppress |= e.chord;
             continue;
@@ -789,7 +806,8 @@ static void hold_flush() {
 static void fire(int idx) {
     if (idx < 0 || g_suspended) return;
     const MacroEntry &e = g_table.rec[idx].entry;
-    if (macro_is_profile(e.out_btn) || e.out_btn == MACRO_POWER_OFF) { queue_action(e); return; }
+    g_last_action_row = idx + 1;
+    if (macro_is_profile(e.out_btn) || e.out_btn == MACRO_POWER_OFF || macro_is_gyro(e.out_btn)) { queue_action(e); return; }
     if (e.out_btn >= MACRO_SHIFT_KEY) return;
     // A controller or mouse button output is a report STATE, not a keyboard
     // sequence, so it cannot travel through playback at all - that path only
@@ -1134,6 +1152,11 @@ void macro_on_input(const uint8_t *report, uint16_t len) {
     uint32_t disable = get_config().macro_disable;
     if (!macro_any_enabled(disable)) {
         g_chord = 0; g_stable = 0;
+        g_gyro_paused = false;
+        g_held_rows = 0;
+        g_last_action_row = 0;
+        g_scroll_latch = 0;
+        if (g_shifted) { g_shifted = false; g_layer_dirty = true; }
         // hold_task() is the ONLY thing that clears these, and this return
         // skips it - so whatever the last enabled tick left behind stayed set
         // forever. Harmless while stick suppression only lasted as long as a
@@ -1198,7 +1221,17 @@ void macro_on_input(const uint8_t *report, uint16_t len) {
         const uint32_t blocked = g_profile_block;
         const uint32_t release_ms = g_profile_release_ms;
         const bool releasing = g_profile_releasing;
+        const bool changing_layer = !g_layer_dirty && g_layer_disabled == disable;
+        const bool paused = g_gyro_paused && changing_layer;
+        uint32_t held_gyro = 0;
+        if (changing_layer && g_scroll_latch) {
+            for (uint8_t i = 0; i < MACRO_COUNT; ++i)
+                if (macro_is_gyro(g_table.rec[i].entry.out_btn))
+                    held_gyro |= g_scroll_latch & (1u << i);
+        }
         macro_reset();
+        g_gyro_paused = paused;
+        g_scroll_latch = held_gyro;
         g_profile_block = blocked;
         g_profile_release_ms = release_ms;
         g_profile_releasing = releasing;
@@ -1335,7 +1368,28 @@ void macro_task() {
     }
 }
 
+void macro_snapshot(uint8_t *data) {
+    uint16_t x{}; uint8_t presses{}, half{}, count{}, key{}, buttons{};
+    macro_pad_debug(x, presses, half);
+    macro_output_state(count, key, buttons);
+    const uint32_t hidden = macro_suppress_mask(), injected = macro_inject_mask();
+    memcpy(data, &x, 2);
+    data[2] = (presses << 2) | half;
+    memcpy(data + 3, &hidden, 4);
+    memcpy(data + 7, &injected, 4);
+    data[11] = macro_suppress_stick(false) | (macro_suppress_stick(true) << 1) |
+               (macro_report_active() << 2);
+    data[12] = count | (buttons << 4);
+    data[13] = key;
+    data[14] = g_shifted | (g_gyro_paused << 1);
+    memcpy(data + 15, &g_held_rows, 4);
+    data[19] = g_last_action_row;
+}
+
 void macro_reset() {
+    g_gyro_paused = false;
+    g_held_rows = 0;
+    g_last_action_row = 0;
     g_shifted = false; g_layer_dirty = true;
     g_action_request = 0; macro_block_until_release(0);
     motion_clear();

@@ -56,7 +56,7 @@ class LiveDetailsTests(unittest.TestCase):
         monitor=LiveMonitor(b'test');monitor.stop=Mock()
         monitor.stop.wait.side_effect=[False,False,True];monitor.stop.is_set.return_value=False
         active=[0,0,1,0,1<<4,0,0,(4<<8)|3]
-        client=Mock();client.read_one.side_effect=active+[0]*8
+        client=Mock();client.macro_features.return_value=bytes(9)+b"\x1f";client.read_one.side_effect=active+[0]*8
         lock=Mock();lock.acquire.return_value=True
         with patch('hid.device',return_value=device),patch('studio_macro_tools.SettingsClient',return_value=client),patch('studio_macro_tools._DEVICE_LOCK',lock),patch('studio_macro_tools.time.monotonic',side_effect=lambda:next(ticks)):
             ticks=iter([10]*5+[12]*20)
@@ -79,7 +79,7 @@ class LiveDetailsTests(unittest.TestCase):
         device=Mock();device.read.return_value=[]
         monitor=LiveMonitor(b'test')
         monitor.stop=Mock();monitor.stop.wait.side_effect=[False,True];monitor.stop.is_set.return_value=False
-        client=Mock();client.read_one.return_value=0
+        client=Mock();client.macro_features.side_effect=RuntimeError("legacy");client.read_one.return_value=0
         lock=Mock();lock.acquire.return_value=True
         with patch('hid.device',return_value=device),patch('studio_macro_tools.SettingsClient',return_value=client),patch('studio_macro_tools._DEVICE_LOCK',lock),patch('studio_macro_tools.time.monotonic',return_value=10):monitor.run()
         self.assertEqual([call.args[0][0] for call in client.read_one.call_args_list],

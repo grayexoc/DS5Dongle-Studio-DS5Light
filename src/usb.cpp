@@ -57,6 +57,7 @@ extern "C" void tud_umount_cb(void) {
 
 #ifndef ENABLE_WAKE_HID
 extern "C" void tud_mount_cb(void) {
+    mute[0] = 0;
     macro_suspend(false);
 }
 #endif

@@ -1,3 +1,27 @@
+# v1.2.8
+
+### English
+
+Use `DS5Light-win-x64-v1.2.8.zip` with `ds5-studio-light_v59.uf2` for Raspberry Pi Pico 2 W.
+
+- **Audio and haptics.** The app uses fewer operations for 5.1/7.1 downmixing and Rear gain. Studio skips unused native PCM conversion in Mix and Replace and skips PCM copies for fully muted speaker blocks. Filter tuning and presets carry over.
+- **Controller speaker.** USB enumeration clears stale Windows speaker mute while preserving device volume and microphone mute. Device Diagnostics shows why speaker audio is muted or disabled.
+- **Gyro mappings.** Assign a button or touchpad swipe to pause, resume or toggle gyro aim. Stick and touchpad mouse controls continue to work.
+- **Input and mapping diagnostics.** The stick and trigger check measures the input received by Windows, including center offset, jitter, return error, range and circularity. Live mapping diagnostics reads the active layer, held mappings, last one-shot mapping and input/output state in one request with Studio v59. Older firmware uses the previous field reads.
+
+**If you’re using DS5Light for the first time or upgrading from a version earlier than v1.2.2**, apply the Mix or Replace preset under **Studio settings → Profile slots → Recommended presets** before using audio haptics. Back up the destination slot before saving. Haptic strength depends on Windows and game volume.
+
+### 한국어
+
+Windows 앱 `DS5Light-win-x64-v1.2.8.zip`과 Raspberry Pi Pico 2 W용 펌웨어 `ds5-studio-light_v59.uf2`를 함께 사용하세요.
+
+- **오디오·햅틱.** 앱의 5.1/7.1채널 합산과 Rear 출력 게인 연산을 줄였습니다. Studio는 믹스·대체에서 필요 없는 네이티브 PCM 변환을 생략하고, 스피커가 블록 전체에서 음소거된 경우 PCM을 복사하지 않습니다. 기존 필터 튜닝과 프리셋을 이어서 사용할 수 있습니다.
+- **컨트롤러 스피커.** USB 장치 재인식 시 이전 Windows 스피커 음소거를 초기화합니다. 장치 음량과 마이크 음소거는 유지합니다. 장치 진단에서 스피커 출력이 막힌 이유를 확인할 수 있습니다.
+- **자이로 매핑.** 버튼이나 터치패드 스와이프에 자이로 조준 일시정지·재개·전환을 지정할 수 있습니다. 스틱 마우스와 터치패드 마우스는 계속 작동합니다.
+- **입력·매핑 진단.** 스틱·트리거 검사에서 Windows에 전달된 입력의 중심 이탈, 흔들림, 복귀 오차, 가동 범위와 원형도를 확인할 수 있습니다. Studio v59는 활성 레이어, 유지 중인 매핑, 최근 단발 매핑과 입출력 상태를 한 번에 읽습니다. 이전 펌웨어에서는 기존 조회 방식을 사용합니다.
+
+**처음 사용하거나 v1.2.2보다 오래된 버전에서 업그레이드하는 경우**, 오디오햅틱 사용 전에 **Studio 설정 → 프로필 슬롯 → 추천 프리셋**에서 믹스 또는 대체 프리셋을 적용하세요. 저장하기 전에 대상 슬롯을 백업하세요. 햅틱 세기는 Windows와 게임 음량의 영향을 받습니다.
+
 # v1.2.7
 
 ### English

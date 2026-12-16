@@ -1080,11 +1080,58 @@ bool queue_try_add(std::deque<uint8_t>*q,uint8_t*p){unsigned cap=q==&audio_fifo?
 bool queue_is_full(std::deque<uint8_t>*q){return q->size()==2;}
 void release_speaker_block(uint8_t i){assert(queue_try_add(&free_speaker_blocks,&i));}
 """+extract(s,'static void __not_in_flash_func(publish_speaker_block)')+r"""
-int main(){float pcm[1024]{};for(int i=0;i<5;i++)publish_speaker_block(pcm,1,1+i%2,i%2==0);
+int main(){float pcm[1024]{};
+ for(int i=0;i<5;i++)publish_speaker_block(i%2==0?nullptr:pcm,1,1+i%2,i%2==0);
  assert(g_speaker_stats.pcm_created==5&&g_speaker_stats.pcm_dropped==3);
  uint8_t i;assert(queue_try_remove(&audio_fifo,&i));assert(speaker_blocks[i].sequence==4&&speaker_blocks[i].channels==2&&!speaker_blocks[i].muted);
  release_speaker_block(i);assert(queue_try_remove(&audio_fifo,&i));assert(speaker_blocks[i].sequence==5&&speaker_blocks[i].channels==1&&speaker_blocks[i].muted);
  puts("PASS: source identities survive PCM overflow; drops counted before encoder");}
+""")
+
+# Check the actual native input and preservation branches, including 2ch and bypass.
+def audio_part(first, stop):
+ start=s.index(first)
+ return s[start:s.index(stop,start)]
+run('native-route-elision',r"""
+#include <cassert>
+#include <cstdio>
+#include <algorithm>
+#include "haptic_mix.h"
+using std::clamp;
+int main(){
+ int skipped=0,checks=0;
+ for(int actual_ch:{2,4})for(int auto_mode:{0,1,2})for(float native_lvl:{0.f,.5f,1.f})
+ for(bool filtered:{false,true}){
+  NativeMixLowpass native_lowpass,reference;
+  const float haptics_gain=1.5f;
+  const bool filter_native=auto_mode==1 && native_lvl>0 && filtered;
+  """+audio_part('const bool use_native =','const bool filter_native =')+r"""
+  for(int k=-32768;k<=32767;k+=31){
+   int i=0,raw[]={1,2,k,-1-k};
+   """+audio_part('const float native_input_gain =','// Auto-haptics runs')+r"""
+   float l=actual_ch==4?raw[2]/32768.f*native_input_gain:0.f;
+   float r=actual_ch==4?raw[3]/32768.f*native_input_gain:0.f;
+   if(auto_mode==0){assert(l==h_l&&r==h_r);}
+   else if(auto_mode==1){
+    if(filter_native){native_lowpass.process(h_l,h_r,.01558524f);reference.process(l,r,.01558524f);}
+    """+audio_part('if (use_native) {','h_l = al + rl;')+r"""
+    assert(preserved_native_l==clamp(l*native_lvl,-1.f,1.f));
+    assert(preserved_native_r==clamp(r*native_lvl,-1.f,1.f));
+   }else{assert(!use_native);}
+   if(actual_ch==4&&!use_native)skipped+=2;
+   ++checks;
+  }
+ }
+ float in_buf[1024];struct {float data[1024];bool muted;} audio_element{};
+ int nframes=512;
+ for(auto &x:audio_element.data)x=.25f;
+ for(bool muted:{false,true,true,false}){
+  audio_element.muted=muted;
+  """+audio_part('if (audio_element.muted) std::fill_n','static WDL_ResampleSample out_buf')+r"""
+  for(float x:in_buf)assert(x==(muted?0.f:.25f));
+ }
+ printf("PASS: %d route checks, %d skipped native channel conversions, muted tail and restore",checks,skipped);
+}
 """)
 
 # Pace calibration by successful mouse reports, not main-loop iterations.

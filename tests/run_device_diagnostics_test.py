@@ -42,7 +42,7 @@ unsigned starts=0, activity=0;
 bool chime_ok=true;unsigned chimes=0;
 bool audio_profile_chime(){++chimes;return chime_ok;}
 struct Config_body {
- uint8_t auto_haptics_enable=0, ah_dsp_source=0, auto_mute_replace=1, mix_native_level=0, auto_haptics_gain=150;
+ uint8_t auto_haptics_enable=0, auto_mute_mix=0, ah_dsp_source=0, auto_mute_replace=1, mix_native_level=0, auto_haptics_gain=150;
 } config;
 bool spk_active=false;
 bool rear_idle=true;
@@ -71,6 +71,8 @@ uint32_t audio_rear_request(uint8_t op,uint32_t attempt,uint32_t revision,uint32
 }
 bool audio_processing_active(){return processing;}
 bool audio_haptics_stream_active(){return false;}
+uint8_t mute[2]{};
+void macro_snapshot(uint8_t *data){data[19]=32;}
 uint8_t audio_diagnostic_route(){return 2;}
 uint32_t audio_diagnostic_haptics_packet(){return 0x1807f;}
 void audio_diagnostic_usb_playback(uint8_t *p){
@@ -100,7 +102,7 @@ int main(){
  uint8_t payload[5]={0,0x12,0x34,0x56,0x78};
  command(0x1e,payload,5);auto r=pico_settings_reply;
  assert(r.size()==63&&r[2]==0&&r[3]==1&&r[4]==0&&!memcmp(r.data()+5,payload+1,4));
- assert(r[9]==19&&r[10]==1&&r[12]==4&&r[13]==100&&r[15]==200&&r[17]==uint8_t(-42));
+ assert(r[9]==(19|128)&&r[10]==1&&r[12]==4&&r[13]==100&&r[15]==200&&r[17]==uint8_t(-42));
  assert(r[18]==3&&r[19]==3&&r[27]==1&&r[35]==1&&r[43]==uint8_t(1234));
  assert(r[47]==1&&r[48]==100&&r[50]==200&&r[52]==0x78&&r[55]==0x12&&r[56]==1&&r[57]==1&&r[58]==2);
  assert(r[59]==1&&r[60]==127&&r[61]==128&&r[62]==3);
@@ -116,6 +118,10 @@ int main(){
  assert(r[2]==0&&r[4]==3&&!memcmp(r.data()+5,payload+1,4));
  assert(r[9]==1&&r[10]==3&&r[11]==8&&r[15]==3&&r[19]==2&&r[23]==3&&r[27]==42);
  payload[0]=4;command(0x1e,payload,5);assert(pico_settings_reply[2]==1);
+ payload[0]=6;command(0x1e,payload,5);assert(pico_settings_reply[2]==0&&pico_settings_reply[28]==32);
+ payload[0]=7;command(0x1e,payload,5);assert(pico_settings_reply[2]==1);
+ payload[0]=0;mute[0]=1;auto_mode=2;command(0x1e,payload,5);assert((pico_settings_reply[9]&0xe0)==0xe0);
+ mute[0]=0;auto_mode=0;
  for(unsigned kind=1;kind<=15;++kind){
   payload[0]=kind;command(0x1f,payload,5);
   assert(pico_settings_reply[2]==0&&output_test.kind==kind);
@@ -130,7 +136,7 @@ int main(){
  assert(pico_settings_reply[2]==0&&output_test.kind==0&&output_test.release&&starts==before);
  // Capability and preview requests must reach the real command dispatch.
  payload[0]=0;before=activity;command(0x20,payload,5);r=pico_settings_reply;
- assert(r.size()==63&&r[0]==0x66&&r[1]==0x20&&r[2]==0&&r[3]==1&&r[4]==0&&r[9]==0x1f);
+ assert(r.size()==63&&r[0]==0x66&&r[1]==0x20&&r[2]==0&&r[3]==1&&r[4]==0&&r[9]==0x3f);
  assert(!memcmp(r.data()+5,payload+1,4)&&chimes==0&&activity==before);
  for(unsigned n=0;n<5;++n){command(0x20,payload,n);assert(pico_settings_reply[2]==1);}
  payload[0]=2;command(0x20,payload,5);assert(pico_settings_reply[2]==1&&chimes==0);

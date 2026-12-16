@@ -8,6 +8,8 @@ PROFILE_LAST = 30
 SHIFT_KEY = 31
 POWER_OFF = 32
 POWER_OFF_CAPABILITY = 0x10
+GYRO_CAPABILITY = 0x20
+GYRO_OUTPUTS = {33:'자이로 정지 전환', 34:'자이로 일시정지', 35:'자이로 재개'}
 
 
 def extended(record):
@@ -41,8 +43,10 @@ def set_shift_key(records, mask, bit):
 
 
 def validate_extension(row):
-    if row[17] > POWER_OFF:
+    if row[17] > POWER_OFF and row[17] not in GYRO_OUTPUTS:
         raise ValueError('매크로 출력 범위 오류')
+    if row[17] in GYRO_OUTPUTS and row[4] & 0x30:
+        raise ValueError(_ui_tr('자이로 제어는 버튼 또는 스와이프에 지정하세요.'))
     if row[17] == POWER_OFF and row[4] & 0x30:
         raise ValueError(_ui_tr('듀얼센스 전원 끄기는 버튼 또는 터치패드 스와이프에 지정하세요.'))
     if row[17] == SHIFT_KEY:

@@ -578,7 +578,7 @@ class SettingsClient(StudioClient):
         return row
 
     def require_macro_features(self, records):
-        from studio_shift import POWER_OFF,POWER_OFF_CAPABILITY,extended,validate_extension
+        from studio_shift import POWER_OFF,POWER_OFF_CAPABILITY,GYRO_OUTPUTS,GYRO_CAPABILITY,extended,validate_extension
         for row in records:validate_extension(row)
         needs_power_off=any(row[17] == POWER_OFF for row in records)
         power_off_error=_ui_tr('듀얼센스 전원 끄기는 지원 펌웨어 업데이트 후 사용할 수 있습니다.')
@@ -587,6 +587,8 @@ class SettingsClient(StudioClient):
             except RuntimeError as exc:
                 if needs_power_off:raise RuntimeError(power_off_error) from exc
                 raise
+        if any(row[17] in GYRO_OUTPUTS for row in records) and not getattr(self,'_macro_feature_bits',0) & GYRO_CAPABILITY:
+            raise RuntimeError(_ui_tr('자이로 제어 매핑을 사용하려면 펌웨어를 업데이트하세요.'))
         if needs_power_off and not getattr(self, '_macro_feature_bits', 0) & POWER_OFF_CAPABILITY:
             raise RuntimeError(power_off_error)
         if any(r[4]&128 and not r[4]&48 and r[5]&4 for r in records):

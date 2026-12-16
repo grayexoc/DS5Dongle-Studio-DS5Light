@@ -1,6 +1,6 @@
 """Presentation-only macro rules. No HID, timers or output engine."""
 from studio_i18n import text as _ui_tr
-from studio_shift import POWER_OFF
+from studio_shift import POWER_OFF, GYRO_OUTPUTS
 import copy
 
 CONDITIONS={'tap':_ui_tr('짧게 누르기'),'long':_ui_tr('길게 누르기'),'double':_ui_tr('빠르게 두 번 누르기'),'hold':_ui_tr('누르는 동안 유지')}
@@ -53,7 +53,7 @@ class MacroDraft:
         self.initial=dict(name=bytes(record[19:35]).split(b'\0')[0].decode('utf-8','replace'),
             kind='stick' if g&32 else 'swipe' if g&128 else 'button',gesture=g,
             chord=int.from_bytes(bytes(record[:4]),'little'),condition=condition(record),hold=record[6],
-            output_kind='profile' if 23<=o<=30 else 'keyboard' if o==0 else 'mouse' if 11<=o<=15 else 'controller',output=o,
+            output_kind='profile' if 23<=o<=30 else 'keyboard' if o==0 else 'mouse' if 11<=o<=15 or o in GYRO_OUTPUTS else 'controller',output=o,
             keys=tuple(record[7:11]),release=record[11],threshold=record[18],hide=bool(record[5]&4),always=bool(record[5]&8),layer=bool(record[5]&32),chime=bool(record[5]&64))
     def build(self,state,strict=False):
         s=dict(state);before=self.initial;raw=list(self.original)
@@ -89,8 +89,8 @@ class MacroDraft:
             raw[7:11]=s['keys']
         if s['output']!=before['output'] or s['output_kind']!=before['output_kind'] or s['kind']!=before['kind']:
             output=0 if s['kind']=='stick' or s['output_kind']=='keyboard' else s['output']
-            if (not 0<=output<=30 and output!=POWER_OFF) or output==0 and s['output_kind']!='keyboard' and s['kind']!='stick':raise ValueError(_ui_tr('출력 동작을 확인하세요.'))
-            if s['output_kind']=='mouse' and output not in range(11,16):raise ValueError(_ui_tr('마우스 출력을 선택하세요.'))
+            if (not 0<=output<=30 and output!=POWER_OFF and output not in GYRO_OUTPUTS) or output==0 and s['output_kind']!='keyboard' and s['kind']!='stick':raise ValueError(_ui_tr('출력 동작을 확인하세요.'))
+            if s['output_kind']=='mouse' and output not in range(11,16) and output not in GYRO_OUTPUTS:raise ValueError(_ui_tr('마우스 출력을 선택하세요.'))
             if s['output_kind']=='controller' and output!=POWER_OFF and (output in range(11,16) or output>=23):raise ValueError(_ui_tr('듀얼센스 출력을 선택하세요.'))
             if s['output_kind']=='profile' and output not in range(23,31):raise ValueError(_ui_tr('프로필 1~8을 선택하세요.'))
             raw[17]=output

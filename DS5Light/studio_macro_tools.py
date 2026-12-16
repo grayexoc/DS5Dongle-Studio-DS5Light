@@ -8,7 +8,7 @@ from studio_dialogs import messagebox
 from studio_records import macro_records
 from studio_slots import _DEVICE_LOCK
 from studio_settings_protocol import SettingsClient
-from studio_shift import POWER_OFF
+from studio_shift import POWER_OFF, GYRO_OUTPUTS
 
 BG='#151515';FG='#eee9df';MUTED='#aaa393';GOLD='#d6ad52'
 
@@ -54,6 +54,17 @@ def normalize_macro(record):
     record[5]=flags
     return record
 
+def macro_snapshot(client):
+    import struct
+    from device_diagnostics import tagged_command
+    data = tagged_command(client, 0x1e, 6)
+    if data[:5] != bytes((0x66,0x1e,0,1,6)):
+        raise ValueError(_ui_tr('매핑 진단 응답 오류'))
+    keys = ('touch_x','touch_info','suppress_low','suppress_high','inject_low','inject_high',
+            'stick','keyboard','layer_flags','held_rows','last_action')
+    return dict(zip(keys,struct.unpack_from('<HBHHHHBHBIB',data,9)))
+
+
 class LiveMonitor:
     """One opt-in read-only observer. Feature requests serialize with Studio jobs."""
     def __init__(self,path,diagnostics=True):
@@ -73,6 +84,7 @@ class LiveMonitor:
         try:
             device.open_path(self.path);device.set_nonblocking(1)
             client=SettingsClient(device,cancel=self.stop.is_set)
+            bulk=None
             while not self.stop.wait(.04):
                 if not self.visible.wait(.5):continue
                 if self.stop.is_set():break
@@ -97,9 +109,15 @@ class LiveMonitor:
                 now=time.monotonic()
                 if self.diagnostics and now>=next_diag and _DEVICE_LOCK.acquire(blocking=False):
                     try:
-                        for fid,key,typ in [(0x7b,'touch_x','u16'),(0x7c,'touch_info','u8'),(0x88,'suppress_low','u16'),(0x89,'suppress_high','u16'),(0x8a,'inject_low','u16'),(0x8b,'inject_high','u16'),(0x8c,'stick','u8'),(0x8d,'keyboard','u16')]:
-                            if self.stop.is_set() or not self.visible.is_set():break
-                            diag[key]=client.read_one([fid,key,typ,key,'number',[0,65535]])
+                        if bulk is None:
+                            try:bulk=bool(client.macro_features()[9] & 0x20)
+                            except (RuntimeError, OSError, ValueError):bulk=False
+                        if bulk:
+                            diag=macro_snapshot(client)
+                        else:
+                            for fid,key,typ in [(0x7b,'touch_x','u16'),(0x7c,'touch_info','u8'),(0x88,'suppress_low','u16'),(0x89,'suppress_high','u16'),(0x8a,'inject_low','u16'),(0x8b,'inject_high','u16'),(0x8c,'stick','u8'),(0x8d,'keyboard','u16')]:
+                                if self.stop.is_set() or not self.visible.is_set():break
+                                diag[key]=client.read_one([fid,key,typ,key,'number',[0,65535]])
                     finally:_DEVICE_LOCK.release()
                     diag_at=time.monotonic()
                     next_diag=now+1
@@ -176,6 +194,7 @@ class MacroTools:
         keyname=lambda c:next((k for k,v in HID_KEYS.items() if v==c),f'HID {c}') if c else _ui_tr('미지정')
         OUT_BUTTONS=list(OUT_BUTTONS)+[_ui_tr('프로필 {0}번').format(i) for i in range(1,9)]
         target=OUT_BUTTONS[data[17]] if data[17] and data[17]<len(OUT_BUTTONS) else ' + '.join(keyname(c) for c in data[7:11] if c) or _ui_tr('출력 미지정')
+        if data[17] in GYRO_OUTPUTS:target=_ui_tr(GYRO_OUTPUTS[data[17]])
         if data[17]==POWER_OFF:target=_ui_tr('듀얼센스 전원')
         if data[4]&32:
             source=_ui_tr('오른쪽 스틱') if data[4]&64 else _ui_tr('왼쪽 스틱')
@@ -416,6 +435,13 @@ class MacroTools:
                 side=(_ui_tr('중앙 또는 손가락 없음'),_ui_tr('왼쪽'),_ui_tr('오른쪽'),_ui_tr('미확인'))[half]
                 text+=_ui_tr('\n최근 터치 클릭 판정: {0} · 처음 터치한 X {1}').format(side,d['touch_x'])
             text+=_ui_tr('\n게임 입력 치환: ')+(_ui_tr('적용 중') if d.get('stick',0)&4 else _ui_tr('꺼짐'))
+        if 'layer_flags' in d:
+            flags=d['layer_flags']
+            held=', '.join(str(i+1) for i in range(32) if d['held_rows'] & (1<<i))
+            text+='\n'+(_ui_tr('레이어') if flags&1 else _ui_tr('기본'))
+            if flags&2:text+=' · '+_ui_tr('자이로 일시정지')
+            text+=' · '+_ui_tr('유지 중인 매핑')+' '+(held or '—')
+            text+=' · '+_ui_tr('최근 단발 매핑')+' '+str(d['last_action'] or '—')
         self.live_text.set(text)
         if hasattr(self,'live_notice'):self.live_notice.grid()
     def record_keys(self,parent,variables,release):

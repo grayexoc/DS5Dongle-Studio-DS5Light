@@ -5,7 +5,7 @@ import copy
 from tkinter import ttk
 from itertools import permutations
 from studio_macro_design import MacroDraft,KINDS,CONDITIONS,OUTPUTS,conflicts
-from studio_shift import POWER_OFF
+from studio_shift import POWER_OFF, GYRO_OUTPUTS
 from studio_range import RangeSlider
 from ui_controls import AutoScrollbar,widget_trace
 from studio_macro_capture import InlineCapture
@@ -22,6 +22,7 @@ class MacroEditor(InlineCapture):
         self.BUTTONS=BUTTONS;self.HID_KEYS=HID_KEYS
         self.OUT_BUTTONS=list(OUT_BUTTONS)+[_ui_tr('프로필 {0}번').format(i) for i in range(1,9)]
         self.OUT_BUTTONS.extend(['',_ui_tr('듀얼센스 전원')])  # Shift marker, then power output.
+        self.OUT_BUTTONS.extend(_ui_tr(label) for label in GYRO_OUTPUTS.values())
         OUT_BUTTONS=self.OUT_BUTTONS
         self.updating=False;self.closed=False;self.step=0;self.step_hosts=[]
         old=self.draft.initial
@@ -258,7 +259,7 @@ class MacroEditor(InlineCapture):
             self.input_summary.set(' + '.join(name for name,v in zip(self.button_names,self.buttons) if v.get()) or _ui_tr('실행할 버튼을 선택하세요.'))
             self.input_glyphs.set_values(name for name,v in zip(self.button_names,self.buttons) if v.get())
             self.button_dropdown.refresh()
-            indices=list(range(11,16)) if outkind=='mouse' else list(range(23,31)) if outkind=='profile' else [*range(1,11),*range(16,23),POWER_OFF]
+            indices=[*range(11,16),*GYRO_OUTPUTS] if outkind=='mouse' else list(range(23,31)) if outkind=='profile' else [*range(1,11),*range(16,23),POWER_OFF]
             choices=[self.OUT_BUTTONS[i] for i in indices];self.output_control.configure(values=choices)
             if outkind!=self.last_output_kind:
                 self.stop_capture()

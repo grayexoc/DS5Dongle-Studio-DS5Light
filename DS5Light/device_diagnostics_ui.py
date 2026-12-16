@@ -24,7 +24,7 @@ TEST_NAMES = dict(haptic_left='왼쪽 햅틱', haptic_right='오른쪽 햅틱', 
                   rumble_left='왼쪽 일반 진동', rumble_right='오른쪽 일반 진동',
                   rumble_both='양쪽 일반 진동', trigger_left='L2 저항', trigger_right='R2 저항')
 
-XBOX_UNAVAILABLE_TESTS = frozenset(('timing','exclusive_replay','optimizer_write','intensity_write'))
+XBOX_UNAVAILABLE_TESTS = frozenset(('timing','axes','exclusive_replay','optimizer_write','intensity_write'))
 
 class DeviceDiagnosticsDialog:
     def __init__(self, app):
@@ -170,8 +170,11 @@ class DeviceDiagnosticsDialog:
         timing_host = self.card(right, tr('◷ 입력 수신 검사'))
         timing_host.pack(fill='both', expand=True)
         timing = timing_host.content
-        button = ttk.Button(timing, text=tr('5초 검사 시작'), command=self.measure, style='Diagnostic.TButton')
-        button.pack(fill='x');self.buttons.append(button);self.measure_button=button
+        tests=tk.Frame(timing,bg='#151515');tests.pack(fill='x')
+        button = ttk.Button(tests, text=tr('5초 검사 시작'), command=self.measure, style='Diagnostic.TButton')
+        button.pack(side='left',fill='x',expand=True);self.buttons.append(button);self.measure_button=button
+        self.axes_button=ttk.Button(tests,text=tr('스틱·트리거'),command=lambda:self.measure(axes=True),style='Diagnostic.TButton')
+        self.axes_button.pack(side='left',fill='x',expand=True,padx=(4,0));self.buttons.append(self.axes_button)
         self.timing_text = tk.StringVar(value=tr('검사 후 입력 수신 결과를 표시합니다.'))
         tk.Label(timing, textvariable=self.timing_text, bg='#151515', fg='#d6ad52',
                  justify='left', anchor='w', wraplength=300).pack(fill='x', pady=12)
@@ -342,7 +345,7 @@ class DeviceDiagnosticsDialog:
                                 (time.monotonic() - started + 1) * 1000, self.cancel.is_set), self.cancel)
                     except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
                         value.setdefault('page_errors', {})['speaker_delta'] = str(exc)
-                if kind in ('snapshot', 'speaker_meter') and binding.snapshot() != identity:
+                if kind in ('snapshot', 'speaker_meter','axes') and binding.snapshot() != identity:
                     raise RuntimeError('선택한 Pico가 변경됐습니다. 상태를 다시 조회하세요.')
                 self.results.put((kind, value, None))
             except PartialApplyError as exc:
@@ -653,7 +656,9 @@ class DeviceDiagnosticsDialog:
         self.start('speaker_meter' if measure_speaker else 'snapshot',
                    lambda device, identity:collect_snapshot(device, identity, stats, self.cancel.is_set))
 
-    def measure(self):
+    def measure(self,axes=False):
+        if axes and not messagebox.askokcancel(tr('스틱·트리거'),tr('2초간 손을 뗀 뒤 8초간 두 스틱을 끝까지 돌리고 트리거를 누르세요. 마지막 2초는 손을 떼세요. PC에 전달된 입력을 측정합니다.'),parent=self.window):
+            return
         def operation(device, identity):
             # The XInput configuration HID has no gamepad input stream.
             from device_diagnostics import decode_status, tagged_command
@@ -661,11 +666,12 @@ class DeviceDiagnosticsDialog:
             status = decode_status(tagged_command(SettingsClient(device), 0x1e, 0))
             if status['usb_mode'] == 'XInput':
                 raise RuntimeError(tr('XInput 설정 HID에는 입력 보고가 없습니다. DualSense 모드에서 측정하세요.'))
-            result = measure_reports(device, self.cancel)
+            result = (measure_reports(device,self.cancel,12,axes_started=lambda t:setattr(self,'axes_start',t))
+                      if axes else measure_reports(device, self.cancel))
             from dataclasses import asdict
             result['device'] = asdict(identity)
             return result
-        self.start('timing', operation)
+        self.start('axes' if axes else 'timing', operation)
 
     def select_audio_output(self):
         read_only = self.app.engine is not None
@@ -772,10 +778,15 @@ class DeviceDiagnosticsDialog:
 
     def poll(self):
         self.job = None
+        if getattr(self,'axes_start',None) is not None:
+            elapsed=time.monotonic()-self.axes_start
+            self.status.set(tr('스틱과 트리거에서 손을 떼세요.' if elapsed<2 or elapsed>=10 else
+                               '두 스틱을 끝까지 돌리고 L2·R2를 끝까지 누르세요.'))
         try:kind, value, error = self.results.get_nowait()
         except queue.Empty:
             self.job = self.window.after(100, self.poll)
             return
+        self.axes_start=None
         self.busy = False
         for button in self.buttons:button.configure(state='normal')
         self.stop_button.configure(state='disabled')
@@ -807,7 +818,7 @@ class DeviceDiagnosticsDialog:
         else:
             if value is None:value={}
             if kind in ('snapshot', 'speaker_meter'):self.report = value
-            elif kind == 'timing':self.timing = value
+            elif kind in ('timing','axes'):self.timing = value
             if kind=='audio_outputs':self.show_audio_outputs(value)
             else:self.show(value)
             if kind == 'test':
@@ -881,7 +892,8 @@ class DeviceDiagnosticsDialog:
                     self.status.set(summary + self.studio_intensity_summary())
             elif kind == 'exclusive_replay':
                 self.status.set(tr('Studio WAV 전송 완료'))
-            elif kind == 'timing':
+            elif kind in ('timing','axes'):
+                if 'axes' in value:self.show_axes(value['axes'])
                 self.status.set(tr('입력 수신 검사 완료') if not value.get('cancelled') else tr('검사 중지됨'))
             elif kind == 'speaker_meter' and 'speaker_delta' in value:
                 counts = value['speaker_delta']
@@ -892,11 +904,25 @@ class DeviceDiagnosticsDialog:
             elif kind != 'audio_outputs':
                 self.status.set(tr('검사 중지됨') if self.cancel.is_set() else
                                 tr('상태 조회 실패') if value.get('diagnostic_error') else
+                                connection_summary(value) if value.get('windows_output') else
                                 tr('일부 진단 정보를 읽지 못했습니다. 진단 로그를 확인하세요.') if value.get('page_errors') else
                                 tr('상태 조회 완료'))
         self.update_test_buttons()
         if self.closing:self.close()
         else:self.start_input_monitor()
+
+    def show_axes(self, axes):
+        lines=[tr('PC 입력 기준 · 중심 이탈, 흔들림, 복귀 오차는 0~255 축 단위입니다.')]
+        if not axes:lines.append(tr('입력 표본 부족 · 다시 검사하세요.'))
+        for label in ('L','R') if axes else ():
+            row=axes[label]
+            error=row['radial_error']
+            lines.append(f"\n{label}   "+tr('중심 이탈 / 흔들림 / 복귀 오차')+
+                         f"   {row['center']:.2f} / {row['jitter']:.2f} / {row['return_offset']:.2f}")
+            lines.append(tr('최대 반경 / 원형도 오차')+f"   {row['peak']:.1f}% / "+
+                         (f"{error:.1f}%" if error is not None else tr('회전 부족')+f" ({row['coverage']}/36)"))
+            lines.append(label+'2   '+' – '.join(map(str,axes[label+'2'])))
+        messagebox.showinfo(tr('스틱·트리거'),'\n'.join(lines),parent=self.window)
 
     def update_test_buttons(self):
         status = (self.report or {}).get('status', {})
@@ -919,7 +945,8 @@ class DeviceDiagnosticsDialog:
         self.snapshot_button.configure(state='normal' if has_hid and not self.busy else 'disabled')
         self.speaker_meter_button.configure(state='normal' if has_hid and not self.busy
                                             and status.get('ready') and status.get('speaker_diagnostics') else 'disabled')
-        self.measure_button.configure(state='disabled' if self.busy or not has_hid or self.xbox_mode() else 'normal')
+        for button in (self.measure_button,self.axes_button):
+            button.configure(state='disabled' if self.busy or not has_hid or self.xbox_mode() else 'normal')
 
     def update_route_button(self):
         candidate = self.route_receipt or self.optimizer_result or {}
@@ -935,7 +962,10 @@ class DeviceDiagnosticsDialog:
     def show(self, value):
         status = value.get('status')
         if status:
-            self.audio_hint.set(tr(audio_signal_guidance(value)))
+            from device_diagnostics import speaker_reasons
+            reasons=speaker_reasons(status,value.get('speaker_settings') or {})
+            self.audio_hint.set((' · '.join(tr(r) for r in reasons)+'\n' if reasons else '')+
+                                tr(audio_signal_guidance(value)))
             mode = {0:tr('끔'),1:'Mix',2:'Replace'}.get(status.get('auto_haptics'), tr('미확인'))
             route = {'speaker': '스피커', 'headset': '헤드셋'}.get(status.get('output_route'))
             self.identity_text.set('DualSense · '+tr('연결됨' if status.get('connected') else '연결 해제')+

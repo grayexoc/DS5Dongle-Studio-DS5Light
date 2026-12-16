@@ -371,6 +371,8 @@ uint32_t macro_inject_mask();     // logical buttons to SET
 bool     macro_suppress_stick(bool right);
 // True when the macro engine needs the outgoing report rewritten this tick.
 bool     macro_report_active();
+bool macro_gyro_paused();
+void macro_snapshot(uint8_t *data);
 // Live keyboard/mouse output, for diagnostics (see macro_output_state).
 void     macro_output_state(uint8_t &keys_held, uint8_t &first_key, uint8_t &mouse_btns);
 

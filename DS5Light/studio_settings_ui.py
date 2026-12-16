@@ -1408,7 +1408,7 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
         pass # Per-profile switches live beside the definitions they enable.
     def render_macros(self):
         from studio_macro_design import populated
-        from studio_shift import POWER_OFF
+        from studio_shift import POWER_OFF, GYRO_OUTPUTS
         box=self.card(_ui_tr('Pico 매핑·매크로'))
         ttk.Button(box,text=_ui_tr('매핑 목록 새로 고침'),command=self.read_macro_table).grid(row=1,column=0,sticky='w',pady=(0,8))
         ttk.Button(box,text=_ui_tr('+ 매핑·매크로 추가'),style='Accent.TButton',command=self.new_macro,state='normal' if self.loaded and not self.busy else 'disabled').grid(row=1,column=1,sticky='e',pady=(0,8))
@@ -1511,9 +1511,9 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
                 symbols=tk.Frame(row,bg=CARD);symbols.grid(row=1,column=0,columnspan=2,sticky='w',pady=(2,0))
                 GlyphStrip(symbols,source,limit=3).pack(side='left')
                 output=data[17]
-                if 0<output<len(OUT_BUTTONS) or output==POWER_OFF:
+                if 0<output<len(OUT_BUTTONS) or output==POWER_OFF or output in GYRO_OUTPUTS:
                     tk.Label(symbols,text='→',bg=CARD,fg=GOLD,padx=0,borderwidth=0).pack(side='left',padx=1)
-                    GlyphStrip(symbols,[_ui_tr('듀얼센스 전원') if output==POWER_OFF else OUT_BUTTONS[output]]).pack(side='left')
+                    GlyphStrip(symbols,[_ui_tr('듀얼센스 전원') if output==POWER_OFF else _ui_tr(GYRO_OUTPUTS[output]) if output in GYRO_OUTPUTS else OUT_BUTTONS[output]]).pack(side='left')
             summary=tk.Frame(row,bg=CARD)
             summary.grid(row=2,column=0,columnspan=2,sticky='ew',pady=(2,0))
             if shifted:
