@@ -48,7 +48,7 @@ uint32_t now=0;
 uint32_t get_absolute_time(){return now;}
 uint32_t to_ms_since_boot(uint32_t x){return x;}
 bool state_rumble_wants_report(const uint8_t*){return false;}
-struct Config { int auto_haptics_enable=1; int usb_gamepad_mode=0; } config;
+struct Config { int auto_haptics_enable=1; int usb_gamepad_mode=0; bool enable_wake=false; } config;
 Config &get_config() {return config;}
 uint8_t captured[63]{}, sent[78]{};
 bool state_update(const uint8_t *p,uint8_t n) { ++updates; memset(captured,0,63);memcpy(captured,p,n);return changed; }
@@ -138,6 +138,7 @@ void dse_on_connect(){++edge_unlocks;}
 bool dse_is_profile_report(uint8_t id){return id>=0x70&&id<=0x7b;}
 bool dse_profiles_ready(){return true;}
 int usb_profile_event_get(uint8_t*,uint16_t){return 0;}
+void usb_profile_event_renew(const uint8_t*,uint16_t){}
 std::vector<uint8_t> pico_portal_reply,pico_settings_reply;
 void manual_power_sleep_reply_read(){++sleep_acks;}
 int report_cs=0,wake_cs=0, ps_resets=0, macro_resets=0, mouse_resets=0, flick_resets=0;
@@ -147,12 +148,14 @@ void ps_shortcut_reset(){++ps_resets;}
 void macro_reset(){++macro_resets;}
 void gyro_mouse_reset(){++mouse_resets;}
 void flick_stick_reset(){++flick_resets;}
+uint64_t suspend_at_us=1,reconnect_until_us=0;
 bool report_dirty=false,g_tm_down=true,bt_link_up=true;
 uint8_t prev_b7=1,prev_b8=2,prev_b9=3;
 uint8_t g_sm_stick_x=0,g_sm_stick_y=255;
 volatile uint8_t g_l2_pos=255,g_r2_pos=255,g_l1_btn=1,g_r1_btn=1;
 struct T2State { bool latched=false; } l2_st{true},r2_st{true};
-enum {WAKE_IDLE,WAKE_PENDING_PRESS,WAKE_REQUESTED,WAKE_KEY_DOWN,WAKE_KEY_UP_SENT} state=WAKE_KEY_DOWN;
+unsigned wake_requests=0;void request_host_wake(const char*){++wake_requests;}
+enum {WAKE_IDLE,WAKE_DONE,WAKE_PENDING_PRESS,WAKE_REQUESTED,WAKE_KEY_DOWN,WAKE_KEY_UP_SENT} state=WAKE_KEY_DOWN;
 bool wake_owns_keyboard();
 #define ENABLE_SERIAL 0
 bool tud_suspended(){return suspended;}
@@ -160,6 +163,8 @@ bool wake_host_is_suspended(){return host_suspended;}
 void restore_full_usb_identity(){++restored;}
 '''
 code+=usb_wait+'\n'+disconnect+'\n'+reply+'\n'+get_report+'\n'+neutral+input_reset+wake_reset
+code+=wake[wake.index('void wake_on_bt_connect('):wake.index('extern "C" void tud_resume_cb')]
+code+=wake[wake.index('static void begin_host_suspend'):wake.index('extern "C" void tud_suspend_cb')]
 code+=r'''
 #include "input_buttons.h"
 namespace idle {
@@ -347,10 +352,19 @@ int main() {
  assert(!g_l2_pos&&!g_r2_pos&&!g_l1_btn&&!g_r1_btn&&!g_tm_down);
  assert(g_sm_stick_x==128&&g_sm_stick_y==128&&mouse_resets==1&&flick_resets==1);
  wake_on_bt_disconnect();
- assert(!bt_link_up&&state==WAKE_KEY_DOWN&&wake_owns_keyboard());
+ assert(!suspend_at_us&&!bt_link_up&&state==WAKE_KEY_DOWN&&wake_owns_keyboard());
  assert(prev_b7==8&&!prev_b8&&!prev_b9&&ps_resets==1&&macro_resets==1);
+ begin_host_suspend(100);
+ assert(host_suspended&&!suspend_at_us);
+ wake_on_bt_connect();begin_host_suspend(101);assert(bt_link_up&&!suspend_at_us&&!wake_requests);
+ host_suspended=false;reconnect_until_us=200;begin_host_suspend(150);assert(!suspend_at_us);
+ host_suspended=false;begin_host_suspend(201);assert(suspend_at_us==201);
+ begin_host_suspend(202);assert(suspend_at_us==201);
  state=WAKE_PENDING_PRESS;
- wake_on_bt_disconnect();assert(state==WAKE_IDLE&&!wake_owns_keyboard());
+ wake_on_bt_disconnect();assert(state==WAKE_IDLE&&!wake_owns_keyboard()&&!suspend_at_us);
+ config.enable_wake=true;wake_on_bt_connect();begin_host_suspend(203);
+ assert(bt_link_up&&!suspend_at_us&&wake_requests==1);
+ host_suspended=false;config.enable_wake=false;
 
  watchdog.scratch[0]=kCyw43RetryTag|3;assert(cyw43_boot_retries()==0);
  watchdog_reset=true;watchdog.scratch[0]=0x4d505752;assert(cyw43_boot_retries()==0);

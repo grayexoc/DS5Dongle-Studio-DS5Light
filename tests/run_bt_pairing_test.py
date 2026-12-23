@@ -123,6 +123,16 @@ int main(){
     assert(interrupt_grace_timer.active&&interrupt_grace_timer.ms==750);
     fire(interrupt_grace_timer);assert(requests==1);
     event(1,{7,19,119});assert(completed==1);
+    uint8_t eir[30]={};
+    eir[1]=28;eir[2]=1;
+    uint8_t fields[]={2,1,0,9,0x10,2,0,0x4c,5,0xe6,0x0c,0,1};
+    memcpy(eir+17,fields,sizeof(fields));
+    assert(dualsense_eir(eir,30));
+    eir[26]=0xf2;eir[27]=0x0d;assert(dualsense_eir(eir,30));
+    eir[22]=1;assert(!dualsense_eir(eir,30));eir[22]=2;
+    eir[24]=0x99;assert(!dualsense_eir(eir,30));eir[24]=0x4c;
+    for(int n=2;n<30;n++){eir[1]=n-2;assert(!dualsense_eir(eir,n));}
+    eir[1]=28;eir[17]=255;assert(!dualsense_eir(eir,30));
     assert(controller_candidate(0x2508)&&!controller_candidate(0x2540)&&!controller_candidate(0x2580));
     puts("PASS peer missing Interrupt recovery and peripheral filtering");
     begin(false);event(3,{7});

@@ -11,6 +11,9 @@
 #include <unordered_map>
 #include <vector>
 #include "btstack_event.h"
+#include "btstack_run_loop.h"
+#include "link_health.h"
+#include "scan_probe.h"
 #include "btstack_tlv.h"
 #include "gap.h"
 #include "l2cap.h"
@@ -84,6 +87,78 @@ static constexpr uint32_t usb_feature_wait_ms = 120;
 static uint32_t usb_feature_started_ms = 0;
 static bool usb_identity_pending = false;
 #endif
+static LinkHealth health;
+static ScanProbe scan_probe;
+
+// HCI controller setting. Keep it across ACL reconnects, reset on stack restart.
+struct AfhAssessment {
+    enum Phase : uint8_t { Idle, Write, Writing, Read, Reading, VerifiedOff, StillOn, Failed };
+    static constexpr uint16_t write_opcode = 0x0c49, read_opcode = 0x0c48;
+    Phase phase = Idle;
+    uint8_t attempts = 0, status = 0xff;
+    uint32_t since = 0;
+
+    void begin(uint32_t now) {
+        *this = {};
+        phase = Write;
+        since = now;
+    }
+    void complete(uint16_t opcode, uint8_t rc, uint8_t value, uint32_t now) {
+        if (!((phase == Writing && opcode == write_opcode) ||
+              (phase == Reading && opcode == read_opcode))) return;
+        since = now;
+        status = rc;
+        if (rc) {
+            if (attempts >= 3 || rc == 0x01 || rc == 0x11) phase = Failed;
+            else phase = phase == Writing ? Write : Read;
+        } else if (phase == Writing) {
+            phase = Read;
+            attempts = 0;
+        } else if (value <= 1) {
+            phase = value ? StillOn : VerifiedOff;
+        } else {
+            status = 0xfd;
+            phase = Failed;
+        }
+    }
+    void tick(uint32_t now) {
+        if (phase == Idle || phase >= VerifiedOff) return;
+        // A timed-out command may still reply. Do not reuse its opcode.
+        if (now - since >= 2000) {
+            status = 0xfe;
+            phase = Failed;
+            return;
+        }
+        if ((phase != Write && phase != Read) || !hci_can_send_command_packet_now()) return;
+        static const hci_cmd_t disable = {write_opcode, "1"};
+        static const hci_cmd_t read = {read_opcode, ""};
+        const bool writing = phase == Write;
+        phase = writing ? Writing : Reading;
+        ++attempts;
+        since = now;
+        const uint8_t rc = writing ? hci_send_cmd(&disable, 0) : hci_send_cmd(&read);
+        if (rc) complete(writing ? write_opcode : read_opcode, rc, 0xff, now);
+    }
+};
+static AfhAssessment afh;
+static const hci_cmd_t read_scan_enable = {ScanProbe::opcode, ""};
+
+void bt_scan_snapshot(uint8_t *out) {
+    scan_probe.snapshot(out);
+    out[52] = 0xa0 | uint8_t(afh.phase);
+    out[53] = afh.status;
+}
+
+static void scan_probe_task(uint32_t now, bool suspended) {
+    if (suspended) {
+        scan_probe.have_sample = false;
+        return;
+    }
+    if (!scan_probe.due(now) || !hci_can_send_command_packet_now()) return;
+    scan_probe.start(now);
+    const uint8_t result = hci_send_cmd(&read_scan_enable);
+    if (result != ERROR_CODE_SUCCESS) scan_probe.complete(now, result, 0xff);
+}
 static int8_t bt_rssi = 0;
 static bool bt_rssi_valid = false;
 unordered_map<uint8_t, vector<uint8_t> > feature_data;
@@ -104,7 +179,7 @@ static void cancel_setup_timers() {
 }
 
 struct send_element {
-    uint8_t data[512];
+    uint8_t data[BT_INTERRUPT_PAYLOAD_MAX + 1];
     size_t len;
     uint32_t enqueued_ms;
     bool lightbar_restore;
@@ -127,6 +202,12 @@ struct AudioTransportStats {
     uint32_t sent = 0, overflow = 0, expired = 0, retry_expired = 0;
     uint32_t retry_exhausted = 0, send_error = 0, max_age_ms = 0, recoveries = 0;
     uint32_t retries = 0;
+    uint32_t native_trimmed = 0, ready_rearms = 0, first_stall_ms = 0;
+    uint16_t max_native_gap_ms = 0;
+    uint32_t controls_sent = 0, lighting_sent = 0, trigger_sent = 0, rumble_sent = 0;
+    uint32_t duplicate_controls = 0, merged_lights = 0, control_drops = 0;
+    uint32_t reserved_sent = 0, reserved_replaced = 0, starvation_recoveries = 0;
+    uint8_t peak_controls = 0;
 };
 AudioTransportStats g_audio_transport_stats;
 void bt_diagnostic_snapshot(uint8_t *data) {
@@ -137,6 +218,13 @@ void bt_diagnostic_snapshot(uint8_t *data) {
         for (unsigned j = 0; j < 4; ++j) data[i * 4 + j] = values[i] >> (j * 8);
     const unsigned depth = queue_get_level(&send_fifo) + (pending_send_valid ? 1 : 0);
     data[36] = depth; data[37] = depth >> 8;
+    // Optional tail of page 1. Preserve the original 38 bytes for older apps.
+    data[38] = 1;
+    data[39] = 1; // control traffic page 7
+    memcpy(data + 40, &s.native_trimmed, 4);
+    memcpy(data + 44, &s.ready_rearms, 4);
+    memcpy(data + 48, &s.first_stall_ms, 4);
+    memcpy(data + 52, &s.max_native_gap_ms, 2);
 }
 constexpr uint32_t kMixedAudioAgeMs = 48;
 constexpr uint32_t kAudioRetryMs = 10, kNativeRetryMs = 20, kControlRetryMs = 40;
@@ -144,9 +232,24 @@ constexpr uint32_t kNativeRecoveryMs = 120;
 constexpr unsigned kAudioQueueLimit = 8, kSendScanLimit = 11;
 
 static uint32_t native_progress_ms = 0;
+static uint32_t interrupt_request_ms = 0;
+// Native 0x36 contains no SetStateData. Keep one current frame independently
+// of the ten control slots. Mixed reports must remain ordered with controls.
+static send_element reserved_audio{};
+static bool reserved_valid = false;
+static uint8_t consecutive_controls = 0;
+static bool pending_reserved = false;
+static void rearm_stalled_output(uint32_t now) {
+    if (!hid_interrupt_cid || (!pending_send_valid && !reserved_valid && !queue_get_level(&send_fifo)) ||
+        now - interrupt_request_ms < 100) return;
+    // BTstack may deliver the callback synchronously. Never dequeue from here.
+    interrupt_request_ms = now;
+    ++g_audio_transport_stats.ready_rearms;
+    l2cap_request_can_send_now_event(hid_interrupt_cid);
+}
 static uint8_t native_queued = 0;
 static bool native_audio_waiting() {
-    return native_queued || (pending_send_valid && pending_send.native_audio);
+    return reserved_valid || native_queued || (pending_send_valid && pending_send.native_audio);
 }
 
 // Core0 owns the FIFO. Audio eviction and stripping leave queued 0x31 reports in order.
@@ -158,6 +261,57 @@ static bool pop_send_fifo(send_element &item) {
     if (!queue_try_remove(&send_fifo, &item)) return false;
     if (item.native_audio) --native_queued;
     if (item.data[1] == 0x31) --queued_controls;
+    return true;
+}
+
+void bt_control_snapshot(uint8_t *data) {
+    const auto &s = g_audio_transport_stats;
+    const uint32_t counts[] = {s.controls_sent, s.lighting_sent, s.trigger_sent, s.rumble_sent,
+        s.duplicate_controls, s.merged_lights, s.control_drops, s.reserved_sent,
+        s.reserved_replaced, s.starvation_recoveries};
+    memcpy(data, counts, sizeof(counts));
+    data[40] = queued_controls;
+    data[41] = native_queued;
+    data[42] = reserved_valid;
+    data[43] = s.peak_controls;
+    data[44] = pending_send_valid ? pending_send.data[1] : 0;
+}
+
+static bool replaceable_lights(const send_element &a, const send_element &b) {
+    if (a.len != 79 || b.len != 79 || a.data[1] != 0x31 || b.data[1] != 0x31 ||
+        a.lightbar_restore || b.lightbar_restore) return false;
+    const auto *x = a.data + 4;
+    const auto *y = b.data + 4;
+    // Preserve reset, fade, setup, audio, motor, trigger and LED policy transitions.
+    return (x[1] & 4) && !(x[1] & 8) && !(x[38] & 2) &&
+           !memcmp(x, y, 32) && !memcmp(x + 36, y + 36, 8) &&
+           !memcmp(x + 47, y + 47, 16);
+}
+
+static bool next_light_supersedes(const send_element &item) {
+    static send_element next;
+    return item.data[1] == 0x31 && queue_try_peek(&send_fifo, &next) && replaceable_lights(item, next);
+}
+
+static bool take_interrupt(send_element &item, uint32_t now, bool releasing) {
+    pending_reserved = false;
+    if (releasing) reserved_valid = false;
+    const bool overdue = now - native_progress_ms >= kNativeRecoveryMs;
+    if (reserved_valid && !native_queued &&
+        (!queue_get_level(&send_fifo) || (!releasing && consecutive_controls >= (overdue ? 1 : 2)))) {
+        item = reserved_audio;
+        reserved_valid = false;
+        pending_reserved = true;
+        if (overdue) ++g_audio_transport_stats.starvation_recoveries;
+        return true;
+    }
+    if (!pop_send_fifo(item)) return false;
+    if (!releasing && queued_controls >= 2 && item.data[1] == 0x31) {
+        while (queued_controls && next_light_supersedes(item)) {
+            pop_send_fifo(item);
+            ++g_audio_transport_stats.merged_lights;
+        }
+    }
     return true;
 }
 
@@ -342,9 +496,35 @@ void bt_get_signal_strength(int8_t *rssi) {
     if (rssi != nullptr) {
         *rssi = bt_rssi;
     }
-    if (acl_handle != HCI_CON_HANDLE_INVALID) {
+    if (bt_is_connected() && health.request_signal(to_ms_since_boot(get_absolute_time()))) {
         gap_read_rssi(acl_handle);
     }
+}
+
+bool bt_input_stale() {
+    return bt_is_ready() && health.stale;
+}
+
+bool bt_link_health_task(uint32_t now) {
+    afh.tick(now);
+    if (!bt_is_ready() || hid_setup_retiring || hid_channels_failed) return false;
+    const bool suspended = tud_suspended() || wake_host_is_suspended();
+    const auto action = health.check(now, suspended);
+    if (action == LinkHealth::None) scan_probe_task(now, suspended);
+    if (!suspended && action == LinkHealth::None) rearm_stalled_output(now);
+    if (action == LinkHealth::Neutral) {
+        controller_input_on_disconnect();
+        bt_discard_audio();
+        audio_reset_stream();
+    }
+    if (action == LinkHealth::Disconnect) {
+        manual_power_note_activity(30000);
+        bt_disconnect();
+    } else if (action != LinkHealth::None) {
+        bt_get_signal_strength(nullptr);
+        btstack_run_loop_poll_data_sources_from_irq();
+    }
+    return action == LinkHealth::Neutral;
 }
 
 bool bt_signal_valid() {
@@ -578,6 +758,24 @@ static bool controller_candidate(uint32_t cod) {
     return (cod & 0x1f00) == 0x0500 && (minor == 8 || minor == 4 || minor == 0);
 }
 
+// Use Device ID only as positive evidence during discovery. Missing EIR,
+// non-USB vendor IDs and unknown revisions retain the normal CoD fallback.
+static bool dualsense_eir(const uint8_t *packet, unsigned size) {
+    // Extended inquiry result: one response, EIR follows RSSI at offset 16.
+    if (size < 17 || packet[2] != 1 || unsigned(packet[1]) + 2 != size) return false;
+    for (unsigned pos = 17; pos < size;) {
+        const unsigned len = packet[pos++];
+        if (!len || len > size - pos) return false;
+        if (len == 9 && packet[pos] == 0x10 && packet[pos+1] == 2 && packet[pos+2] == 0 &&
+            packet[pos+3] == 0x4c && packet[pos+4] == 0x05) {
+            const unsigned pid = packet[pos+5] | (unsigned(packet[pos+6]) << 8);
+            return pid == 0x0ce6 || pid == 0x0df2;
+        }
+        pos += len;
+    }
+    return false;
+}
+
 void bt_bootsel_click_action() {
     manual_power_note_activity();
     start_pairing_window();
@@ -722,10 +920,20 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
     const uint8_t event_type = hci_event_packet_get_type(packet);
 
     switch (event_type) {
+        case HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS: {
+            if (size < 3 || size != 3u + 4u * packet[2]) break;
+            for (unsigned i = 3; i < size; i += 4) {
+                const unsigned handle = (packet[i] | (packet[i+1] << 8)) & 0xfff;
+                if (handle == acl_handle && (packet[i+2] || packet[i+3]))
+                    health.last_progress = to_ms_since_boot(get_absolute_time());
+            }
+            break;
+        }
         case BTSTACK_EVENT_STATE: {
             const uint8_t state = btstack_event_state_get_state(packet);
             printf("[BT] State: %u\n", state);
             if (state == HCI_STATE_WORKING) {
+                afh.begin(to_ms_since_boot(get_absolute_time()));
                 manual_power_note_activity();
                 // Restore the original reconnect policy: the low-duty scan can
                 // miss the controller's finite reconnect attempt window.
@@ -736,12 +944,15 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                 bt_blacklist_load();
                 start_pairing_window();
                 pairing_search_tick();
+            } else {
+                afh = {};
             }
             break;
         }
         case HCI_EVENT_INQUIRY_RESULT:
         case HCI_EVENT_INQUIRY_RESULT_WITH_RSSI:
         case HCI_EVENT_EXTENDED_INQUIRY_RESPONSE: {
+            if (size < 17 || !packet[2]) break;
             bd_addr_t addr;
             uint32_t cod;
 
@@ -761,7 +972,10 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             // re-pair them in PS+Share mode (dongle-initiated path). PS-only
             // (controller-initiated) is blocked at CONNECTION_REQUEST.
             if (controller_candidate(cod) && pairing_candidate_available(addr)) {
-                if ((cod & 0xfc) != 8) {
+                const bool identified = event_type == HCI_EVENT_EXTENDED_INQUIRY_RESPONSE &&
+                                        dualsense_eir(packet, size);
+                if (identified) alternate_found = false;
+                if ((cod & 0xfc) != 8 && !identified) {
                     bd_addr_copy(alternate_controller, addr);
                     alternate_found = true;
                     break;
@@ -791,15 +1005,18 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                 break;
             }
             if (pairing_window_open && !new_pair && !bt_is_connected()) pairing_search_pending = true;
-            if (event_type == HCI_EVENT_INQUIRY_COMPLETE) {
+            if (event_type == HCI_EVENT_INQUIRY_COMPLETE && scan_probe.allow_restore(bt_is_connected())) {
                 gap_connectable_control(1);
                 gap_discoverable_control(1);
             }
             break;
         }
         case HCI_EVENT_COMMAND_STATUS: {
+            if (size < 6 || packet[1] != 4) break;
             const uint8_t status = hci_event_command_status_get_status(packet);
             const uint16_t opcode = hci_event_command_status_get_command_opcode(packet);
+            if (status && (opcode == AfhAssessment::write_opcode || opcode == AfhAssessment::read_opcode))
+                afh.complete(opcode, status, 0xff, to_ms_since_boot(get_absolute_time()));
             printf("[HCI] CmdStatus %s(0x%04X) status=0x%02X\n", opcode_to_str(opcode), opcode, status);
             if (opcode == HCI_OPCODE_HCI_CREATE_CONNECTION && status != ERROR_CODE_SUCCESS &&
                 new_pair && !bt_is_connected()) {
@@ -813,8 +1030,19 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
         }
 
         case HCI_EVENT_COMMAND_COMPLETE: {
+            if (size < 6 || packet[1] < 4 || size < 2u + packet[1]) break;
             const uint8_t status = hci_event_command_complete_get_return_parameters(packet)[0];
             const uint16_t opcode = hci_event_command_complete_get_command_opcode(packet);
+            if (opcode == AfhAssessment::write_opcode || opcode == AfhAssessment::read_opcode) {
+                afh.complete(opcode, status, packet[1] == 5 ? packet[6] : 0xff,
+                             to_ms_since_boot(get_absolute_time()));
+                break;
+            }
+            if (opcode == ScanProbe::opcode) {
+                const uint8_t value = packet[1] == 5 ? packet[6] : 0xff;
+                scan_probe.complete(to_ms_since_boot(get_absolute_time()), status, value);
+                break;
+            }
             if (opcode != HCI_OPCODE_HCI_READ_RSSI) {
                 printf("[HCI] CmdComplete %s(0x%04X) status=0x%02X\n", opcode_to_str(opcode), opcode, status);
             }
@@ -858,6 +1086,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                 }
 
                 acl_handle = handle;
+                scan_probe.connect(to_ms_since_boot(get_absolute_time()));
                 pending_control_cid = pending_interrupt_cid = 0;
                 peer_opened_control = hid_setup_retiring = false;
                 arm_hid_setup_timer();
@@ -1016,6 +1245,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             const uint8_t reason = hci_event_disconnection_complete_get_reason(packet);
             pairing_attempt_failed();
             acl_handle = HCI_CON_HANDLE_INVALID;
+            scan_probe.disconnect();
             check_dse = true;
             link_encrypted = false;
             hid_control_open = hid_interrupt_open = false;
@@ -1032,6 +1262,8 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             macro_power_off_pending = false;
             queued_controls = 0;
             native_queued = 0;
+            reserved_valid = pending_reserved = false;
+            consecutive_controls = 0;
             cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, false);
 #if ENABLE_BATT_LED
             battery_led_on_disconnect();
@@ -1049,6 +1281,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             if (handle == acl_handle) {
                 bt_rssi = static_cast<int8_t>(gap_event_rssi_measurement_get_rssi(packet));
                 bt_rssi_valid = true;
+                health.last_progress = to_ms_since_boot(get_absolute_time());
             }
             break;
         }
@@ -1096,6 +1329,9 @@ static void finish_hid_setup() {
         cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, true);
     }
     inactive_time = get_absolute_time();
+    health = {};
+    health.last_input = health.last_progress = to_ms_since_boot(inactive_time);
+    bt_hold_dock_disconnect();
     idle_touch_anchor[0] = idle_touch_anchor[1] = {};
 
     printf("Init DualSense\n");
@@ -1117,6 +1353,7 @@ static void finish_hid_setup() {
 
     gap_connectable_control(false);
     gap_discoverable_control(false);
+    scan_probe.ready(to_ms_since_boot(inactive_time));
     init_feature();
 }
 
@@ -1129,6 +1366,12 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
             if (size < 2) return;
             // printf("[L2CAP] HID Interrupt data len=%u\n", size);
             // printf_hexdump(packet, size);
+            if (size >= 66 && packet[1] == 0x31 && !(packet[2] & 2)) {
+                const auto now = get_absolute_time();
+                const uint32_t ms = to_ms_since_boot(now);
+                health.input(ms);
+                scan_probe.input(uint32_t(to_us_since_boot(now)), ms);
+            }
             bt_data_callback(INTERRUPT, packet, size);
             if (size < 66 || packet[1] != 0x31 || (packet[2] & 3) != 1) return;
 
@@ -1277,24 +1520,39 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
             audio_rear_sync();
             for (unsigned scanned = 0; scanned < kSendScanLimit; ++scanned) {
                 if (!pending_send_valid) {
-                    pending_send_valid = pop_send_fifo(pending_send);
+                    pending_send_valid = take_interrupt(pending_send, to_ms_since_boot(get_absolute_time()), state_suspend_release_pending());
                     pending_send_retries = 0;
                 }
                 if (!pending_send_valid) break;
                 const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
                 const bool audio = pending_send.data[1] == 0x36;
                 const uint32_t age = now_ms - pending_send.enqueued_ms;
-                // shortcut: 120 ms is a recovery trial value; tune with real congestion traces.
-                if (audio && pending_send.native_audio && now_ms - native_progress_ms >= kNativeRecoveryMs) {
-                    ++g_audio_transport_stats.recoveries;
-                    bt_discard_audio();
-                    audio_reset_stream();
-                    break;
+                if (audio && pending_send.native_audio) {
+                    const uint32_t gap = now_ms - native_progress_ms;
+                    auto &stats = g_audio_transport_stats;
+                    if (gap > stats.max_native_gap_ms)
+                        stats.max_native_gap_ms = gap > 65535u ? 65535u : static_cast<uint16_t>(gap);
+                    if (gap >= kNativeRecoveryMs) {
+                        if (!stats.recoveries) stats.first_stall_ms = now_ms;
+                        ++stats.recoveries;
+                        native_progress_ms = now_ms;
+                    }
+                    // Congestion is local to Bluetooth. Keep USB, Opus and the
+                    // resampler running. Skip late audio without skipping controls.
+                    if (age >= kNativeRecoveryMs || (age >= 48 && native_queued >= 3)) {
+                        ++stats.native_trimmed;
+                        ++stats.expired;
+                        pending_send_valid = false;
+                        continue;
+                    }
                 }
                 const uint8_t retry_limit = pending_send.native_audio ? 5 : 2;
                 const uint32_t retry_budget_ms = !audio ? kControlRetryMs :
                     (pending_send.native_audio ? kNativeRetryMs : kAudioRetryMs);
-                const bool expired_audio = audio && !pending_send.native_audio && age >= kMixedAudioAgeMs;
+                // Catch up within the same send opportunity when several frames are late.
+                const bool mixed = audio && !pending_send.native_audio;
+                const bool backlog = mixed && age >= 32 && queue_get_level(&send_fifo) >= queued_controls + 3u;
+                const bool expired_audio = mixed && (age >= kMixedAudioAgeMs || backlog);
                 if (expired_audio || (pending_send_retries &&
                     now_ms - pending_send_failed_ms >= retry_budget_ms)) {
                     if (audio) {
@@ -1316,6 +1574,22 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
                             fill_output_report_checksum(pending_send.data + 1, pending_send.len - 1);
                     }
                     const uint8_t status = l2cap_send(hid_interrupt_cid, pending_send.data, pending_send.len);
+                    if (status == 0) {
+                        auto &stats = g_audio_transport_stats;
+                        if (audio) {
+                            consecutive_controls = 0;
+                            if (pending_reserved) ++stats.reserved_sent;
+                        } else if (pending_send.data[1] == 0x31) {
+                            if (consecutive_controls < 2) ++consecutive_controls;
+                            ++stats.controls_sent;
+                            if (pending_send.len >= 67) {
+                                const auto *p = pending_send.data + 4;
+                                if (p[1] & 0x1c) ++stats.lighting_sent;
+                                if (p[0] & 0x0c) ++stats.trigger_sent;
+                                if ((p[0] & 3) || (p[38] & 4)) ++stats.rumble_sent;
+                            }
+                        }
+                    }
                     if (audio) {
                         if (age > g_audio_transport_stats.max_age_ms) g_audio_transport_stats.max_age_ms = age;
                         if (status == 0) {
@@ -1355,7 +1629,8 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
                 }
                 break; // A real send attempt consumes this send-ready opportunity.
             }
-            if (pending_send_valid || !queue_is_empty(&send_fifo)) {
+            if (pending_send_valid || reserved_valid || !queue_is_empty(&send_fifo)) {
+                interrupt_request_ms = to_ms_since_boot(get_absolute_time());
                 l2cap_request_can_send_now_event(hid_interrupt_cid);
             }
             break;
@@ -1377,6 +1652,8 @@ bool bt_control_send(const uint8_t *data, uint16_t len) {
 }
 
 void bt_discard_audio() {
+    reserved_valid = false;
+    consecutive_controls = 0;
     native_queued = 0;
     if (pending_send_valid && pending_send.data[1] == 0x36) pending_send_valid = false;
     const uint count = queue_get_level(&send_fifo);
@@ -1393,6 +1670,7 @@ void bt_discard_speaker_audio() {
             fill_output_report_checksum(packet.data + 1, packet.len - 1);
     };
     if (pending_send_valid) strip(pending_send);
+    if (reserved_valid) strip(reserved_audio);
     const uint count = queue_get_level(&send_fifo);
     static send_element item;
     for (uint i = 0; i < count; ++i) {
@@ -1405,21 +1683,37 @@ void bt_discard_speaker_audio() {
 void __not_in_flash_func(bt_write)(const uint8_t *data, const uint16_t len) {
     if (data == nullptr || len < 4 || len > sizeof(send_element::data) - 1) return;
     if (hid_interrupt_cid == 0) return;
-    if (data[0] == 0x36 && get_config().auto_haptics_enable == 0 && !native_audio_waiting())
+    if (data[0] == 0x36 && get_config().auto_haptics_enable == 0 && !native_audio_waiting()) {
         native_progress_ms = to_ms_since_boot(get_absolute_time());
+        consecutive_controls = 0;
+    }
     // Compare the last queued control only. The pending retry is outside the FIFO.
     const bool control = data[0] == 0x31;
     if (control && len >= 66 && queued_controls && last_control_len == len &&
         memcmp(last_control_state, data + 3, 32) == 0 &&
-        memcmp(last_control_state + 36, data + 39, 27) == 0) return;
+        memcmp(last_control_state + 36, data + 39, 27) == 0) {
+        ++g_audio_transport_stats.duplicate_controls;
+        return;
+    }
+    const bool reserve = data[0] == 0x36 && get_config().auto_haptics_enable == 0 &&
+        (reserved_valid || queued_controls >= 2);
     // Core0 owns all FIFO access. Evict only the oldest queued audio;
     // rotating the original count preserves the order of every remaining report.
-    if ((data[0] == 0x36 && queue_get_level(&send_fifo) >= kAudioQueueLimit) || queue_is_full(&send_fifo)) {
+    if (!reserve && ((data[0] == 0x36 && queue_get_level(&send_fifo) >= kAudioQueueLimit) || queue_is_full(&send_fifo))) {
         const uint count = queue_get_level(&send_fifo);
         bool removed = false;
         static send_element retained;
         for (uint i = 0; i < count; ++i) {
             if (!queue_try_remove(&send_fifo, &retained)) break;
+            // Free a superseded RGB report before refusing a new trigger/STOP.
+            // Never compare the original tail against the rotated head.
+            if (control && !removed && i + 1 < count && next_light_supersedes(retained)) {
+                removed = true;
+                --queued_controls;
+                ++g_audio_transport_stats.merged_lights;
+                if (i == 0) break;
+                continue;
+            }
             if (!removed && retained.data[1] == 0x36) {
                 removed = true;
                 if (retained.native_audio) --native_queued;
@@ -1441,7 +1735,14 @@ void __not_in_flash_func(bt_write)(const uint8_t *data, const uint16_t len) {
     memcpy(packet.data + 1, data, len);
     fill_output_report_checksum(packet.data + 1, len);
 
+    if (reserve) {
+        if (reserved_valid) ++g_audio_transport_stats.reserved_replaced;
+        reserved_audio = packet;
+        reserved_valid = true;
+        return;
+    }
     if (!queue_try_add(&send_fifo, &packet)) {
+        if (control) ++g_audio_transport_stats.control_drops;
         if (data[0] == 0x36) ++g_audio_transport_stats.overflow;
         static uint32_t last_warning_ms = 0;
         const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
@@ -1453,11 +1754,14 @@ void __not_in_flash_func(bt_write)(const uint8_t *data, const uint16_t len) {
     }
     if (control) {
         ++queued_controls;
+        if (queued_controls > g_audio_transport_stats.peak_controls)
+            g_audio_transport_stats.peak_controls = queued_controls;
         last_control_len = len;
         if (len >= 66) memcpy(last_control_state, packet.data + 4, sizeof(last_control_state));
     }
     if (packet.native_audio) ++native_queued;
     if (queue_get_level(&send_fifo) == 1) {
+        interrupt_request_ms = packet.enqueued_ms;
         l2cap_request_can_send_now_event(hid_interrupt_cid);
     }
 }

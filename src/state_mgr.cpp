@@ -943,7 +943,8 @@ static void synthesize_triggers(const SetStateData &update) {
         // (press/release worked only because each engagement is a fresh
         // Off->effect transition). Force a periodic re-send while a vibration
         // state is the one being written.
-        static uint32_t ce_vib_next_r2 = 0, ce_vib_next_l2 = 0;
+        static uint32_t ce_vib_last_r2 = 0, ce_vib_last_l2 = 0;
+        static bool ce_vib_armed_r2 = false, ce_vib_armed_l2 = false;
         constexpr uint32_t CE_VIB_REFRESH_MS = 25;
         static bool ce_broke_r2 = false, ce_broke_l2 = false;
         bool ce_active_r2 = false, ce_active_l2 = false;
@@ -1387,12 +1388,13 @@ static void synthesize_triggers(const SetStateData &update) {
                 const uint8_t vt = ce_write_l2[0];
                 if (vt == 0x26 || vt == 0x06 || vt == 0x27) {
                     const uint32_t vnow = to_ms_since_boot(get_absolute_time());
-                    if (vnow >= ce_vib_next_l2) {
+                    if (!ce_vib_armed_l2 || vnow - ce_vib_last_l2 >= CE_VIB_REFRESH_MS) {
                         g_ce_force_send = true;
-                        ce_vib_next_l2 = vnow + CE_VIB_REFRESH_MS;
+                        ce_vib_last_l2 = vnow;
+                        ce_vib_armed_l2 = true;
                     }
                 } else {
-                    ce_vib_next_l2 = 0;
+                    ce_vib_armed_l2 = false;
                 }
             }
             if (ce_rearm_pulse_l2) {
@@ -1435,12 +1437,13 @@ static void synthesize_triggers(const SetStateData &update) {
                 const uint8_t vt = ce_write_r2[0];
                 if (vt == 0x26 || vt == 0x06 || vt == 0x27) {
                     const uint32_t vnow = to_ms_since_boot(get_absolute_time());
-                    if (vnow >= ce_vib_next_r2) {
+                    if (!ce_vib_armed_r2 || vnow - ce_vib_last_r2 >= CE_VIB_REFRESH_MS) {
                         g_ce_force_send = true;
-                        ce_vib_next_r2 = vnow + CE_VIB_REFRESH_MS;
+                        ce_vib_last_r2 = vnow;
+                        ce_vib_armed_r2 = true;
                     }
                 } else {
-                    ce_vib_next_r2 = 0;
+                    ce_vib_armed_r2 = false;
                 }
             }
             if (ce_rearm_pulse_r2) {

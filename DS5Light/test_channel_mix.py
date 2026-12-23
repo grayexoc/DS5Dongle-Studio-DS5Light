@@ -122,7 +122,7 @@ class MixTests(unittest.TestCase):
                 return run(args)
             ns['run']=explicit
             return ns
-        engine=Engine(controls=Controls(bypass=True,rear=True,lfe=True))
+        engine=Engine(controls=Controls(bypass=True))
         engine.diagnostics_enabled=diagnostics
         input_endpoint=dict(name='fake',index=1,isLoopbackDevice=True,maxOutputChannels=0,**metadata)
         rows=[input_endpoint,dict(name='DualSense',index=2,maxOutputChannels=4)]
@@ -137,7 +137,7 @@ class MixTests(unittest.TestCase):
             with self.subTest(channels=channels,mask=mask):
                 metadata=dict(endpoint_id='input',mix_channels=channels,mix_rate=48000,channel_mask=mask)
                 engine,x,actual=self.run_capture_layout(channels,metadata)
-                expected=ChannelMixer().process(x.tobytes(),channels,48000,True,True)
+                expected=ChannelMixer().process(x.tobytes(),channels,48000,True,True,center=True)
                 stereo=np.frombuffer(expected,'<i2').reshape(-1,channels)[:,:2]
                 self.assertTrue(engine.mix_supported)
                 np.testing.assert_array_equal(actual,np.tile(stereo,(1,2)))

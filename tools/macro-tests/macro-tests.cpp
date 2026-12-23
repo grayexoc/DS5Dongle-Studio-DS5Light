@@ -789,6 +789,27 @@ static void t_double_tap() {
     ok(saw_key(0, K_SPACE), "...it fires once the window closes");
     ok(!saw_key(0, K_J), "and the double row does not fire");
 
+    // Overlapping windows on different buttons must resolve independently.
+    MacroRecord r3 = hold_macro(BTN_R3, K_W, false);
+    r3.entry.flags = 0;
+    MacroRecord r3_double = hold_macro(BTN_R3, K_TAB, false);
+    r3_double.entry.flags = MACRO_FLAG_DOUBLE;
+    for (int repeat = 0; repeat < 3; ++repeat) {
+        fresh_device();
+        macro_set_entry(0, single); macro_set_entry(1, dbl);
+        macro_set_entry(2, r3); macro_set_entry(3, r3_double);
+        enable_only(15);
+        btn_cross(true); tick(40); btn_cross(false); tick(40);
+        btn_r3(true); tick(40); btn_r3(false); tick(40);
+        if (repeat == 1) { btn_cross(true); tick(40); btn_cross(false); }
+        if (repeat == 2) macro_reset();
+        tick(450);
+        ok(saw_key(0,K_SPACE)==(repeat==0), "first single isolated");
+        ok(saw_key(0,K_J)==(repeat==1), "first double isolated");
+        ok(saw_key(0,K_W)==(repeat!=2), "second single isolated; reset cancels pending");
+        ok(!saw_key(0,K_TAB), "second button never doubled");
+    }
+
     // Too slow to be a double -> two separate singles.
     fresh_device();
     macro_set_entry(0, single); macro_set_entry(1, dbl);

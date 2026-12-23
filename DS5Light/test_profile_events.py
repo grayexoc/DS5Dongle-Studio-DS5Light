@@ -105,6 +105,38 @@ class EventTests(unittest.TestCase):
   self.assertEqual(device.read.call_count,3)
   monitor.close()
 
+ def test_renewal_hint_matches_last_event_and_keeps_interrupt_format_strict(self):
+  device=Mock()
+  quiet=frame(91)[:-1]+b'\x01'
+  device.get_feature_report.return_value=quiet
+  self.assertTrue(events.renew_subscription(device,91))
+  device.send_feature_report.assert_called_once_with(b'\x8fSLPR\x01'+struct.pack('<I',91)+bytes(6))
+  with self.assertRaises(ValueError):events.decode(quiet)
+  with self.assertRaises(ValueError):events.renew_subscription(device,90)
+  device.send_feature_report.side_effect=OSError('legacy')
+  device.get_feature_report.return_value=frame(91)
+  self.assertFalse(events.renew_subscription(device,91))
+
+ def test_quiet_renewal_and_next_change(self):
+  monitor=events.ProfileEvents()
+  row=dict(path=b'event',usage_page=0xff00,usage=0x52,serial_number='ours')
+  device=Mock()
+  device.get_feature_report.side_effect=[frame(),frame()[:-1]+b'\x01']
+  clock=[0]
+  def read(*args):
+   clock[0]+=1
+   if clock[0]==1:return frame()
+   if clock[0]==38:
+    monitor.stop.set()
+    return frame(2)
+   return []
+  device.read.side_effect=read
+  with patch('hid.enumerate',return_value=[row]),patch('hid.device',return_value=device),patch.object(events.time,'monotonic',side_effect=lambda:clock[0]),patch.object(events,'start_thread',side_effect=lambda t:t.run()):
+   monitor.tick(DeviceIdentity(b'pad','ours'))
+  self.assertEqual([monitor.results.get_nowait()[1] for _ in range(monitor.results.qsize())],['ready','changed','changed'])
+  device.close.assert_called_once()
+  monitor.close()
+
  def test_renewal_without_input_reverts_to_polling(self):
   monitor=events.ProfileEvents()
   row=dict(path=b'event',usage_page=0xff00,usage=0x52,serial_number='ours')

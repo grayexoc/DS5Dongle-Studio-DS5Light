@@ -364,6 +364,20 @@ class RestoreSafetyTests(unittest.TestCase):
         self.path=Path(self.enterContext(TemporaryDirectory()))/'recovery.json'
         self.rows=[dict(index=0,name='A',fields={'auto_haptics_gain':50},effects={}),dict(index=1,name='B',fields={'auto_haptics_gain':80},effects={})]
 
+    def test_profile_switched_during_backup_aborts_before_writes(self):
+        from studio_backup import restore_all
+        client=self.Client(self.path)
+        client.guarded_profile_save=True
+        active={'index':1,'config_token':'01'*8}
+        client.profile=lambda **kwargs:dict(active)
+        def switch(*args,**kwargs):
+            active.update(index=2,config_token='02'*8)
+            client.values['auto_haptics_gain']=75
+            return {'macros':{}}
+        with patch('studio_backup.backup_all',side_effect=switch),self.assertRaises(RuntimeError):
+            restore_all(client,self.rows,{},recovery_path=self.path)
+        self.assertEqual((client.values,client.saves,client.events),({'auto_haptics_gain':75},[],[]))
+
     def test_restore_keeps_live_config_and_resumes_macros_after_failure(self):
         from studio_backup import restore_all
         c=self.Client(self.path)

@@ -66,6 +66,7 @@ static_assert(MACRO_IMAGE_BYTES <= FLASH_SECTOR_SIZE);
 
 static MacroTable g_table;          // RAM working image
 static uint32_t committed_keyboard_mask = 0;
+static uint32_t mouse_output_mask = 0;
 static uint32_t mute_binding_mask = 0;
 static bool mute_binding_dirty = true;
 static bool       g_loaded    = false;
@@ -131,13 +132,10 @@ static uint32_t g_off_since[32] = {0};   // per-bit fall time, 0 = not falling
 static uint32_t g_chord        = 0;      // armed chord value, 0 = none
 static uint32_t g_chord_start  = 0;
 static bool     g_chord_fired  = false;  // long fired, or short fired on press
-// Double-tap state. g_tap_chord/g_tap_ms remember the last press so a second
-// one can be recognised; g_pending_idx is a single-tap row whose firing is
-// waiting for the double window to close (-1 = nothing waiting).
-static uint32_t g_tap_chord    = 0;
-static uint32_t g_tap_ms       = 0;
-static int      g_pending_idx  = -1;
-static uint32_t g_pending_ms   = 0;
+// Each double-tap row owns its window. A second chord must not cancel the first.
+static uint32_t g_taps = 0;
+static uint32_t g_tap_ms[MACRO_COUNT];
+static int8_t g_single_row[MACRO_COUNT];
 // A one-shot that outputs a CONTROLLER or MOUSE button holds it down for
 // MACRO_PULSE_MS. g_inject and g_mouse_btns are rebuilt from scratch every
 // report by hold_task(), so a burst cannot simply set them once - the next
@@ -269,6 +267,7 @@ bool macro_any_keyboard_output(uint32_t disable_mask) {
 }
 
 void macro_load() {
+    mouse_output_mask = 0;
     committed_keyboard_mask = 0;
     g_layer_dirty = true;
     mute_binding_dirty = true;
@@ -355,6 +354,8 @@ void macro_load() {
     }
     g_table.crc32 = table_crc(g_table);
     refresh_committed_keyboard_mask();
+    for (uint8_t i = 0; i < MACRO_COUNT; ++i)
+        if (macro_is_mouse_out(g_table.rec[i].entry.out_btn)) mouse_output_mask |= 1u << i;
     g_loaded = true;
 }
 
@@ -428,6 +429,8 @@ bool macro_set_entry(uint8_t idx, const MacroRecord &rec) {
     macro_reset();
     g_layer_dirty = true;
     g_table.rec[idx] = rec;
+    if (macro_is_mouse_out(rec.entry.out_btn)) mouse_output_mask |= 1u << idx;
+    else mouse_output_mask &= ~(1u << idx);
     mute_binding_dirty = true;
     // motion_len indexes motion[] two bits at a time, so a value past
     // MACRO_MOTION_MAX reads off the end of a 2-byte array and into the
@@ -647,16 +650,10 @@ uint8_t macro_mouse_buttons() { return g_mouse_btns; }
 int8_t  macro_mouse_peek_scroll() { return g_mouse_scroll; }
 int8_t  macro_mouse_take_scroll() { const int8_t v = g_mouse_scroll; g_mouse_scroll = 0; return v; }
 
-// Whether the COMMITTED table has a mouse output among the enabled rows. Drives
-// whether the mouse interface exists at all, so it must read flash rather than
-// any in-progress edit.
+// The working table includes edits before flash commit.
 bool macro_any_mouse_output(uint32_t disable_mask) {
     if (!g_loaded) macro_load();
-    for (uint8_t i = 0; i < MACRO_COUNT; i++) {
-        if (!macro_is_enabled(disable_mask, i)) continue;
-        if (macro_is_mouse_out(g_table.rec[i].entry.out_btn)) return true;
-    }
-    return false;
+    return (mouse_output_mask & ~disable_mask) != 0;
 }
 
 static void hold_task(const uint8_t *r, uint16_t len, uint32_t mask, uint32_t disable) {
@@ -1178,8 +1175,7 @@ void macro_on_input(const uint8_t *report, uint16_t len) {
         // on every input while macros are off.
         g_hold_n = 0;
         if (g_hold_sent_n != 0) g_hold_pending = true;
-        g_tap_chord = 0;
-        g_pending_idx = -1;
+        g_taps = 0;
         g_pulse_btn = 0;
         return;
     }
@@ -1282,17 +1278,20 @@ void macro_on_input(const uint8_t *report, uint16_t len) {
     // DOUBLE TAP. A second press of the same chord inside the window fires the
     // double row and cancels any single that was waiting on it.
     const int dbl_idx = find_entry(chord, false, disable, true);
-    if (dbl_idx >= 0 && g_tap_chord == chord && (now - g_tap_ms) <= MACRO_DOUBLE_MS) {
-        g_pending_idx = -1;              // the first tap was not a single after all
-        g_tap_chord   = 0;
+    const uint32_t tap_bit = dbl_idx < 0 ? 0u : 1u << dbl_idx;
+    if ((g_taps & tap_bit) && now - g_tap_ms[dbl_idx] <= MACRO_DOUBLE_MS) {
+        g_taps &= ~tap_bit;
         fire(dbl_idx);
         g_chord       = chord;
         g_chord_start = now;
         g_chord_fired = true;            // nothing else may fire for this press
         return;
     }
-    g_tap_chord = chord;
-    g_tap_ms    = now;
+    if (dbl_idx >= 0) {
+        g_taps |= tap_bit;
+        g_tap_ms[dbl_idx] = now;
+        g_single_row[dbl_idx] = -1;
+    }
 
     g_chord       = chord;
     g_chord_start = now;
@@ -1321,8 +1320,7 @@ void macro_on_input(const uint8_t *report, uint16_t len) {
             // double rows behaves identically to one that never had the
             // feature, and the cost is paid only on the chord that opted in.
             if (dbl_idx >= 0) {
-                g_pending_idx = short_idx;
-                g_pending_ms  = now;
+                g_single_row[dbl_idx] = static_cast<int8_t>(short_idx);
                 g_chord_fired = true;    // the deferred fire owns this press
             } else {
                 fire(short_idx);
@@ -1343,10 +1341,32 @@ void macro_task() {
     // A deferred single tap fires once the double window closes with no second
     // press. Driven from here, not from the input path, so it still fires when
     // the user lets go and the pad falls quiet.
-    if (g_pending_idx >= 0 && (now_ms() - g_pending_ms) > MACRO_DOUBLE_MS) {
-        const int idx = g_pending_idx;
-        g_pending_idx = -1;
-        if (!wake_owns_keyboard()) fire(idx);
+    if (g_taps) {
+        const uint32_t now = now_ms();
+        uint32_t oldest = MACRO_DOUBLE_MS;
+        int selected = -1;
+        for (uint32_t bits = g_taps; bits; bits &= bits - 1) {
+            const unsigned i = __builtin_ctz(bits);
+            const uint32_t age = now - g_tap_ms[i];
+            if (age <= MACRO_DOUBLE_MS) continue;
+            const int row = g_single_row[i];
+            if (row < 0 || wake_owns_keyboard() || age > 2u * MACRO_DOUBLE_MS) {
+                g_taps &= ~(1u << i);
+                continue;
+            }
+            const uint8_t output = g_table.rec[row].entry.out_btn;
+            if (!output && g_pb_busy) continue;
+            if (output && output < MACRO_SHIFT_KEY && g_pulse_btn &&
+                static_cast<int32_t>(now - g_pulse_until) < 0) continue;
+            if (age > oldest) {
+                oldest = age;
+                selected = i;
+            }
+        }
+        if (selected >= 0) {
+            g_taps &= ~(1u << selected);
+            fire(g_single_row[selected]);
+        }
     }
     // The wake FSM owns the shared keyboard instance from the moment it asks for
     // a resume until its F15 keyup has gone out. That sequence straddles the
@@ -1400,9 +1420,7 @@ void macro_reset() {
     g_analog_l2 = g_analog_r2 = 0;
     apply_pad_half(0);   // drop any frozen click half
     g_sup_lstick = g_sup_rstick = false;
-    g_tap_chord = 0;
-    g_tap_ms    = 0;
-    g_pending_idx = -1;
+    g_taps = 0;
     g_pulse_btn   = 0;
     memset(g_stick_latch, 0, sizeof(g_stick_latch));
     // Mouse output has to be dropped for the same reason as the keys: a click

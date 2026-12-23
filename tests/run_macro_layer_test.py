@@ -36,6 +36,12 @@ int main(){
  assert(!usb_kbd_iface_needed(g_cfg));
  assert(macro_set_entry(0,output(BTN_R3,MOUT_LEFT,6))&&macro_commit());
  assert(usb_kbd_iface_needed(g_cfg)&&usb_mouse_iface_needed(g_cfg));
+ assert(macro_set_entry(0,keyboard)&&!usb_mouse_iface_needed(g_cfg));
+ macro_load();assert(usb_mouse_iface_needed(g_cfg));
+ enable_only(0);assert(!usb_mouse_iface_needed(g_cfg));
+ assert(macro_set_entry(31,output(BTN_R3,MOUT_LEFT,6)));
+ enable_only(1u<<31);assert(usb_mouse_iface_needed(g_cfg));
+ assert(macro_set_entry(31,keyboard)&&!usb_mouse_iface_needed(g_cfg));
  fresh_device();
  macro_set_entry(0,output(BTN_MUTE,MACRO_SHIFT_KEY,6));
  macro_set_entry(1,output(BTN_R3,T2BTN_CROSS,6));

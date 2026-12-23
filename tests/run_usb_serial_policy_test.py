@@ -33,6 +33,8 @@ static int cut=-1,operations=0;
 uint32_t crc32(const uint8_t*p,unsigned n){uint32_t c=~0u;while(n--){c^=*p++;for(int i=0;i<8;i++)c=(c>>1)^(0xedb88320u&-(c&1));}return ~c;}
 uint32_t calc_config_crc(const Config&c){return crc32(reinterpret_cast<const uint8_t*>(&c.body),sizeof(c.body));}
 bool audio_processing_active(){return audio;}
+static unsigned audio_restarts=0;
+void audio_restart_after_policy_save(){++audio_restarts;}
 unsigned get_absolute_time(){return 0;}unsigned to_ms_since_boot(unsigned n){return n;}
 unsigned save_and_disable_interrupts(){return 0;}void restore_interrupts(unsigned){}
 void step(){if(++operations==cut)throw std::runtime_error("power cut");}
@@ -85,8 +87,14 @@ int main(){
   Config_body profile{};profile.disable_usb_sn=legacy;assert(usb_edge_serial_hidden(profile)==!legacy);
   profile.usb_gamepad_mode=1;assert(!usb_edge_serial_hidden(profile));
   assert(device_set_auto_dormant(false));assert(device_set_disconnect_on_dock(false));config_load();assert(usb_serial_hidden_policy==!legacy);
-  audio=true;assert(!device_set_usb_serial_hidden(legacy));audio=false;assert(usb_serial_hidden_policy==!legacy);
-  write_failure=true;assert(!device_set_usb_serial_hidden(legacy));write_failure=false;assert(usb_serial_hidden_policy==!legacy);
+  audio=true;audio_restarts=0;
+  assert(device_set_usb_serial_hidden(!legacy));assert(audio_restarts==0);
+  assert(device_set_usb_serial_hidden(legacy));assert(audio_restarts==1);
+  assert(device_set_auto_dormant(true));assert(device_set_disconnect_on_dock(true));assert(audio_restarts==3);
+  write_failure=true;assert(!device_set_usb_serial_hidden(!legacy));write_failure=false;
+  assert(usb_serial_hidden_policy==legacy && audio_restarts==4);
+  audio=false;config_load();
+  assert(usb_serial_hidden_policy==legacy && dormant_policy && dock_disconnect_policy);
  }
  // Profile OFF arrives before the first migration journal save; even a torn
  // migration footer must retain the original ON value from the older record.
@@ -135,7 +143,7 @@ int main(){
   }
  }
  assert(repeated_cuts>0);
- printf("PASS: migration, explicit policy persistence, profile immunity, audio/save rejection, %d single and %d repeated power-cut points\n",count+migration_count,repeated_cuts);
+ printf("PASS: migration, explicit policy persistence, profile immunity, active audio saves and flash failure, %d single and %d repeated power-cut points\n",count+migration_count,repeated_cuts);
 }
 '''
 (out/'test.cpp').write_text(code,encoding='utf-8')

@@ -156,6 +156,8 @@ def restore_all(client,rows,macros,progress=lambda text:None,*,recovery_path):
     from studio_shift import extended
     if any(extended(row) for row in macros.values()):
         client.require_macro_features(list(macros.values()))
+    supports_guard=getattr(client,'guarded_profile_save',False) is True
+    owned_profile=client.profile(include_revision=True) if supports_guard else None
     original,missing=client.read_fields()
     if set(missing)-OPTIONAL_FIELDS-TOUCH_MOUSE_FIELDS:raise RuntimeError(_ui_tr('현재 설정을 완전히 읽지 못해 복원을 시작하지 않습니다.'))
     if any(TOUCH_MOUSE_FIELDS.intersection(row['fields']).difference(original) for row in rows):
@@ -195,8 +197,8 @@ def restore_all(client,rows,macros,progress=lambda text:None,*,recovery_path):
 
     client.check_cancel()
     done=[];pending_slot=None;pending=None;live_changed=False;errors=[]
-    supports_guard=getattr(client,'guarded_profile_save',False) is True
-    owned_profile=client.profile(include_revision=True) if supports_guard else None
+    if supports_guard and client.profile(include_revision=True)!=owned_profile:
+        raise RuntimeError(_ui_tr('복원 중 외부에서 설정이 변경되었습니다.'))
     macro_state=_ui_tr('변경 시도 없음')
     try:
         client.start_macro_pause()

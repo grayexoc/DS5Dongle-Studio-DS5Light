@@ -84,6 +84,17 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(validate_preferences({'version':1,'preferences':data})['controls']['gain'],4.)
         data['controls']['gain']=4.01
         with self.assertRaises(ValueError): validate_preferences({'version':1,'preferences':data})
+    def test_replacing_game_unlinks_only_the_overwritten_slot(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'presets.json'
+            store=PresetStore(path)
+            for slot,exe in [(0,'A.exe'),(1,'C.exe'),(0,'B.exe')]:
+                item=dict(name=exe,game_exe=exe,scope='process',channels=0,input='',output='',controls=asdict(Controls()))
+                store.save(slot,item,exe,True)
+            self.assertEqual(PresetStore(path).bindings,{'b.exe':0,'c.exe':1})
+            store.save(0,dict(item,scope='device'))
+            self.assertEqual(PresetStore(path).bindings,{'c.exe':1})
+
     def test_game_link_migrates_atomically_and_can_be_removed(self):
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/'presets.json'

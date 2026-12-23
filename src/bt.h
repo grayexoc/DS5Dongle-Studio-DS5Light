@@ -28,6 +28,7 @@ void bt_hold_dock_disconnect();
 bool bt_dock_disconnect_held();
 bool bt_is_connected();
 bool bt_is_ready();
+void bt_scan_snapshot(uint8_t *out);
 bool bt_edge_connected();
 bool bt_usb_features_pending();
 void bt_usb_identity_task();
@@ -35,6 +36,9 @@ void bt_set_scan_idle();
 void bt_set_scan_active();
 void dse_unlock_task();
 bool bt_dse_profiles_ready();
+constexpr unsigned BT_INTERRUPT_PAYLOAD_MAX = 398;
+bool bt_link_health_task(uint32_t now);
+bool bt_input_stale();
 void bt_write(const uint8_t *data, uint16_t len);
 void bt_get_signal_strength(int8_t *rssi);
 bool bt_signal_valid();
@@ -55,4 +59,5 @@ void bt_discard_audio();
 void bt_discard_speaker_audio();
 
 bool bt_control_send(const uint8_t *data, uint16_t len);
-void bt_diagnostic_snapshot(uint8_t *data); // nine LE32 counters + LE16 queue depth
+void bt_control_snapshot(uint8_t *data);
+void bt_diagnostic_snapshot(uint8_t *data); // 54 bytes at offset 9 of diagnostic page 1

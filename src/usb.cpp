@@ -314,20 +314,39 @@ uint8_t profile_event_data[15] = {'S','L','P','1',1};
 uint8_t profile_event_state[8] = {255,255,255,255,255,255,255,255};
 uint32_t profile_event_seq = 0, profile_event_next = 0, profile_event_lease = 0;
 bool profile_event_pending = false, profile_event_slot_dirty = false;
+bool profile_input_yielded = false, renew_armed = false;
+uint32_t renew_at = 0, renew_seq = 0;
 }
 void usb_profile_event_slot_saved() { profile_event_slot_dirty = true; }
+// A matching SET/GET pair acknowledges renewal on EP0. A plain GET still
+// requests an interrupt ACK for older apps and for the first subscription.
+void usb_profile_event_renew(const uint8_t *data, uint16_t size) {
+    renew_armed = profile_event_subscribed && size >= 15 &&
+                  !memcmp(data, "SLPR", 4) && data[4] == 1;
+    if (!renew_armed) return;
+    memcpy(&renew_seq, data + 5, 4);
+    renew_at = to_ms_since_boot(get_absolute_time());
+}
 uint16_t usb_profile_event_get(uint8_t *buffer, uint16_t length) {
     if (length < sizeof(profile_event_data)) return 0;
+    const uint32_t now = to_ms_since_boot(get_absolute_time());
+    const bool quiet = renew_armed && now - renew_at < 250 && profile_event_subscribed &&
+                       now - profile_event_lease < 65000 && renew_seq == profile_event_seq;
+    renew_armed = false;
     profile_event_subscribed = true;
-    profile_event_lease = to_ms_since_boot(get_absolute_time());
-    profile_event_pending = true;
+    profile_event_lease = now;
     memcpy(buffer, profile_event_data, sizeof(profile_event_data));
+    if (quiet) buffer[14] = 1;
+    else profile_event_pending = true;
     return sizeof(profile_event_data);
 }
-void usb_profile_event_task() {
+void usb_profile_event_task(bool fresh_input) {
     if (!profile_event_subscribed || usb_served_idle_pid() || usb_reconnect_pending()) return;
     const uint32_t now = to_ms_since_boot(get_absolute_time());
-    if (now - profile_event_lease >= 65000) { profile_event_subscribed = false; return; }
+    if (now - profile_event_lease >= 65000) {
+        profile_event_subscribed = renew_armed = profile_input_yielded = false;
+        return;
+    }
     if (static_cast<int32_t>(now - profile_event_next) >= 0) {
         profile_event_next = now + 100;
         uint8_t slot; bool edited;
@@ -351,7 +370,14 @@ void usb_profile_event_task() {
             profile_event_pending = true;
         }
     }
-    if (profile_event_pending && tud_hid_ready() &&
-        tud_hid_report(0x8f, profile_event_data, sizeof(profile_event_data)))
+    if (!profile_event_pending || !tud_hid_ready()) return;
+    if (!profile_input_yielded && !usb_xinput_active() &&
+        (fresh_input || get_config().polling_rate_mode != 2)) {
+        profile_input_yielded = true;
+        return;
+    }
+    if (tud_hid_report(0x8f, profile_event_data, sizeof(profile_event_data))) {
         profile_event_pending = false;
+        profile_input_yielded = false;
+    }
 }

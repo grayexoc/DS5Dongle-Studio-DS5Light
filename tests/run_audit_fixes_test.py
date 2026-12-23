@@ -94,6 +94,86 @@ int main(){
 """)
 
 s=(root/'src/bt.cpp').read_text(encoding='utf-8')
+triggers=(root/'src/state_mgr.cpp').read_text(encoding='utf-8')
+for side in ('l2','r2'):
+ start=triggers.index('if (!ce_vib_armed_'+side)
+ end=triggers.index('}',start)+1
+ run('refresh-'+side,r"""
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+bool refresh(uint32_t vnow){
+ static bool ce_vib_armed=false;
+ static uint32_t ce_vib_last=0;
+ constexpr uint32_t CE_VIB_REFRESH_MS=25;
+ bool g_ce_force_send=false;
+"""+triggers[start:end].replace('_'+side,'')+r"""
+ return g_ce_force_send;
+}
+int main(){
+ assert(refresh(0xffffffe7u)&&!refresh(0xffffffffu)&&refresh(0)&&!refresh(1)&&refresh(25));
+ puts("PASS: trigger refresh over counter rollover");
+}
+""")
+run('link-health',r"""
+#include "link_health.h"
+#include <cassert>
+#include <cstdio>
+int main(){
+ LinkHealth h;
+ assert(h.check(2999,false)==h.None && h.check(3000,false)==h.Neutral);
+ assert(h.check(7999,false)==h.Probe && h.check(8000,false)==h.Disconnect);
+ assert(h.check(12999,false)==h.Probe && h.check(13000,false)==h.Disconnect);
+ h.input(13001);assert(!h.stale && !h.retrying);
+ assert(h.check(13750,false)==h.None && h.check(13751,false)==h.Neutral);
+ h.last_progress=21000;assert(h.check(21001,false)==h.Probe);
+ assert(h.check(60000,true)==h.None && h.check(60001,false)==h.None);
+ h.input(0xffffff00u);assert(h.check(493,false)==h.None && h.check(494,false)==h.Neutral);
+ assert(h.request_signal(0xffffff00u)&&!h.request_signal(743)&&h.request_signal(744));
+ DockDetection d;
+ assert(!d.update(true,10)&&!d.update(false,20));
+ for(unsigned t=100;t<350;t+=50)assert(!d.update(true,t));
+ assert(d.update(true,350));d.requested=true;assert(!d.update(true,360));
+ d.update(false,370);assert(!d.update(true,380)&&!d.update(true,800));
+ puts("PASS: startup, stale input, transport progress, retry, suspend, wrap, RSSI and dock");
+}
+""")
+run('health-task',r"""
+#include "link_health.h"
+#include <cassert>
+#include <cstdio>
+LinkHealth health;
+struct { void tick(uint32_t){} } afh;
+void scan_probe_task(uint32_t,bool){}
+bool hid_setup_retiring=false,hid_channels_failed=false,suspended=false,ready=true;
+bool bt_is_ready(){return ready;}
+bool tud_suspended(){return suspended;}
+bool wake_host_is_suspended(){return false;}
+unsigned neutral=0,dropped=0,resets=0,disconnects=0;
+void controller_input_on_disconnect(){++neutral;}
+void bt_discard_audio(){++dropped;}
+void audio_reset_stream(){++resets;}
+void manual_power_note_activity(unsigned){}
+bool bt_disconnect(){++disconnects;return true;}
+unsigned rearms=0;void rearm_stalled_output(uint32_t){++rearms;}
+void bt_get_signal_strength(void*){}
+void btstack_run_loop_poll_data_sources_from_irq(){}
+"""+extract(s,'bool bt_link_health_task(')+extract(s,'bool bt_input_stale(')+r"""
+int main(){
+ ready=false;assert(!bt_link_health_task(9000)&&!neutral);
+ ready=true;health.input(9100);
+ assert(bt_link_health_task(9850)&&bt_input_stale());
+ assert(!bt_link_health_task(9900)&&neutral==1&&dropped==1&&resets==1);
+ health.last_progress=17050;bt_link_health_task(17100);assert(!disconnects);
+ suspended=true;bt_link_health_task(26000);assert(!rearms);suspended=false;
+ bt_link_health_task(26001);assert(!disconnects&&rearms==1);
+ health.input(26100);assert(!bt_input_stale());
+ assert(bt_link_health_task(27000));bt_link_health_task(34100);
+ assert(disconnects==1&&neutral==2);
+ bt_link_health_task(34200);assert(disconnects==1);
+ puts("PASS: stale state, neutral once, suspend, input recovery and confirmed loss");
+}
+""")
 run('queue',r"""
 #include <deque>
 #include <cstring>
@@ -102,10 +182,12 @@ run('queue',r"""
 #include <cstdio>
 #define __not_in_flash_func(x) x
 using uint=unsigned;
-struct send_element{uint8_t data[512]{};size_t len=0;uint32_t enqueued_ms=0;bool lightbar_restore=false;bool native_audio=false;};
+"""+next(line for line in (root/'src/bt.h').read_text().splitlines() if line.startswith('constexpr unsigned BT_INTERRUPT_PAYLOAD_MAX'))+extract(s,'struct send_element {')+r""";
+static_assert(sizeof(send_element::data)==399);
 std::deque<send_element> send_fifo;
 unsigned queue_get_level(std::deque<send_element>*q){return q->size();}
 bool queue_is_full(std::deque<send_element>*q){return q->size()==10;}
+bool queue_try_peek(std::deque<send_element>*q,send_element*p){if(q->empty())return false;*p=q->front();return true;}
 unsigned queue_removals=0;
 bool queue_try_remove(std::deque<send_element>*q,send_element*p){if(q->empty())return false;++queue_removals;*p=q->front();q->pop_front();return true;}
 bool queue_try_add(std::deque<send_element>*q,send_element*p){if(q->size()==10)return false;q->push_back(*p);return true;}
@@ -115,7 +197,7 @@ int hid_interrupt_cid=1;
 send_element pending_send;bool pending_send_valid=false;
 bool state_report_is_lightbar_restore(const uint8_t*){return false;}
 void fill_output_report_checksum(uint8_t*,uint16_t){}
-void l2cap_request_can_send_now_event(int){}
+int requests=0;void l2cap_request_can_send_now_event(int){++requests;}
 """+s[s.index("struct AudioTransportStats"):s.index("struct ControlSend")]+extract(s,'static const uint8_t *output_report_state(')+'\n'+extract(s,'void __not_in_flash_func(bt_write)')+'\n'+extract(s,'void bt_discard_audio()')+r"""
 int main(){
  uint8_t control[78]{};control[0]=0x31;control[3]=0x0c;
@@ -136,7 +218,7 @@ int main(){
  assert(send_fifo.size()==3);bt_write(control,78);assert(send_fifo.size()==3);
  while(pop_send_fifo(item)){}
  for(int i=0;i<10;i++){control[5]=i;bt_write(control,78);}
- assert(send_fifo.size()==10);bt_write(audio,398);assert(send_fifo.size()==10);
+ assert(send_fifo.size()==10);bt_write(audio,398);assert(send_fifo.size()==10&&reserved_valid);bt_discard_audio();assert(!reserved_valid);
  while(pop_send_fifo(item)){}
  control[5]=20;bt_write(control,78);
  for(int i=0;i<7;i++)bt_write(audio,398);
@@ -472,17 +554,30 @@ bool accept=false,ready=true,busy=false;
 uint32_t get_absolute_time(){return now;}
 uint32_t to_ms_since_boot(uint32_t time){return time;}
 bool tud_ready(){return ready;}
-bool usbd_edpt_busy(uint8_t,uint8_t ep){return ep==output_ep&&busy;}
-bool usbd_edpt_xfer(uint8_t,uint8_t ep,uint8_t*,uint16_t){assert(ep==output_ep);++submits;return accept;}
+unsigned in_calls=0,in_accept=0;
+bool in_busy=false;
+void xinput_encode_report(uint8_t *p,const uint8_t *r){p[0]=r[0];}
+bool usbd_edpt_busy(uint8_t,uint8_t ep){return ep==output_ep?busy:in_busy;}
+bool usbd_edpt_xfer(uint8_t,uint8_t ep,uint8_t* p,uint16_t length){
+ if(ep==input_ep){assert(length==20&&p[0]==42);return ++in_calls==in_accept;}
+ assert(ep==output_ep);++submits;return accept;
+}
 bool xinput_decode_rumble(uint8_t*,uint32_t,uint8_t &left,uint8_t &right){left=1;right=2;return true;}
 void send_rumble(uint8_t,uint8_t){++rumble;}
 void state_rumble_reset(){}
 unsigned audio_session_resets=0;
 void audio_usb_session_reset(){++audio_session_resets;}
 """+xinput_state+extract(xinput,'void reset(')+'\n'+extract(xinput,'void bus_reset(')+'\n'+extract(xinput,'bool transfer(')+'\n'+
-extract(xinput,'bool xinput_report_ready(')+r"""
+extract(xinput,'bool xinput_report_ready(')+extract(xinput,'void xinput_send_report(')+r"""
 int main(){
  endpoints_open=true;
+ uint8_t pad[63]={42};in_accept=1;xinput_send_report(pad);
+ assert(in_calls==1&&!input_submit_failures&&!input_submit_misses);
+ in_accept=3;xinput_send_report(pad);
+ assert(in_calls==3&&input_submit_failures==1&&!input_submit_misses);
+ xinput_send_report(pad);assert(in_calls==5&&input_submit_misses==1);
+ in_busy=true;xinput_send_report(pad);assert(in_calls==6&&input_submit_misses==2);
+ in_busy=false;
  transfer(0,output_ep,XFER_RESULT_SUCCESS,8);assert(submits==1&&rumble==1);
  now=7;assert(xinput_report_ready()&&submits==1);
  now=8;busy=true;assert(xinput_report_ready()&&submits==1);
@@ -524,8 +619,8 @@ bool queue_try_add(MicInputQueue *q,const mic_element*){++q->count;return true;}
 #define __not_in_flash_func(x) x
 uint32_t get_absolute_time(){return mic_now_mock;} uint32_t to_ms_since_boot(uint32_t t){return t;}
 float volume[2]{};
-int stale_mic=0, playback_ticks=0;int mic_decode_fifo;uint8_t mute[2]{};int16_t captured[960]{};
-bool queue_try_remove(int*,mic_decode_element*p){if(!p)return false;for(int i=0;i<480;i++)p->data[i]=i+1;p->len=960;p->generation=mic_stream_generation-stale_mic;return true;}
+int drains=0, stale_mic=0, playback_ticks=0;int mic_decode_fifo;uint8_t mute[2]{};int16_t captured[960]{};
+bool queue_try_remove(int*,mic_decode_element*p){if(!p){++drains;return false;}for(int i=0;i<480;i++)p->data[i]=i+1;p->len=960;p->generation=mic_stream_generation-stale_mic;return true;}
 unsigned write_limit=1920,capture_bytes=0;
 uint16_t tud_audio_write(const void*p,uint16_t n){n=std::min<unsigned>(n,write_limit);memcpy(captured,p,n);capture_bytes=n;return n;}
 """+extract(s,'bool audio_mic_active()')+extract(s,'void __not_in_flash_func(mic_add_queue)')+r"""
@@ -544,6 +639,9 @@ int main(){process();assert(captured[0]==1&&captured[1]==1&&captured[959]==480);
  config.disable_mic=false;++mic_stream_generation;write_limit=1920;process();assert(captured[0]==1);
  mic_add_queue(incoming,sizeof(incoming));assert(mic_fifo.count==1);
  mic_decoder_ready=false;capture_bytes=0;assert(!audio_mic_active());process();mic_add_queue(incoming,sizeof(incoming));assert(!capture_bytes&&mic_fifo.count==1);
+ int baseline=drains;
+ for(unsigned i=0;i<1000;++i){++mic_now_mock;process();process();}
+ assert(drains==baseline+50);
  puts("PASS: USB mic gain/mute, partial writes, policy toggles, close/reopen, bounded pending age");}
 """)
 
@@ -614,6 +712,8 @@ bool spk_active=false;
 void audio_usb_playback_invalidate(){}
 """+s[s.index('enum class StreamReset'):s.index('static bool rear_route_ready()')]+
 extract(s,'void audio_usb_session_reset(')+r"""
+void reset_mic_stream(){++mic_generation;}
+"""+extract(s,'void audio_restart_after_policy_save(')+r"""
 struct Positions{uint speaker;int haptic;uint remainder;};
 Positions tick(bool seed){
 """+s[a:b]+r"""
@@ -642,6 +742,10 @@ int main(){
  const int after_close=clears;
  p=tick(false);assert(!p.haptic&&!p.speaker&&!p.remainder&&usb_frames==3&&clears==after_close);
  assert(spk_active&&mic_active&&mic_generation==2);
+ tick(true);usb_frames=2;auto old=discards;
+ audio_restart_after_policy_save();assert(mic_generation==3&&discards==old+1);
+ p=tick(false);assert(!p.haptic&&!p.speaker&&!p.remainder&&!usb_frames&&spk_active&&mic_active);
+ set_mic_active(false);audio_restart_after_policy_save();assert(mic_generation==4&&!mic_active);
  puts("PASS: actual partial buffers reset; USB session end drops old audio and preserves the new alt setting and PCM");
 }
 """)
@@ -918,11 +1022,16 @@ int main(){
  assert(g_audio_transport_stats.expired==2);
  cfg.auto_haptics_enable=0;audio[20]=210;bt_write(audio,398);now+=119;pump();assert(delivered.back()==210);
  audio[20]=211;bt_write(audio,398);now+=120;pump();assert(delivered.back()==210);
- assert(recovery_requests==1&&g_audio_transport_stats.recoveries==1&&!pending_send_valid&&send_fifo.empty());
+ assert(recovery_requests==0&&g_audio_transport_stats.recoveries==1&&!pending_send_valid&&send_fifo.empty());
  audio[20]=212;bt_write(audio,398);pump();assert(delivered.back()==212);
  unsigned rec=g_audio_transport_stats.recoveries;
- for(int i=0;i<20;i++){now+=11;bt_write(audio,398);}pump();
- assert(g_audio_transport_stats.recoveries==rec+1&&send_fifo.empty());
+ for(int i=0;i<20;i++){now+=11;audio[20]=i;bt_write(audio,398);}
+ unsigned trimmed=g_audio_transport_stats.native_trimmed;
+ pump();
+ assert(g_audio_transport_stats.recoveries==rec+1&&recovery_requests==0);
+ assert(g_audio_transport_stats.native_trimmed==trimmed+3&&delivered.back()==15);
+ while(!send_fifo.empty())pump();
+ assert(delivered.back()==19&&native_queued==0);
  now+=1000;bt_write(audio,398);pump();assert(g_audio_transport_stats.recoveries==rec+1); // idle excluded
  for(int i=0;i<500;i++){
   now+=2;bt_write(audio,398);
@@ -932,6 +1041,100 @@ int main(){
   assert(native_queued==expected);
  }
  bt_discard_audio();assert(native_queued==0);
+ cfg.auto_haptics_enable=1;
+ for(unsigned delay : {31u,32u,47u,48u}){
+  for(int depth=1;depth<=4;depth++){
+   audio[20]=215;bt_write(audio,398);now+=delay;
+   for(int i=1;i<depth;i++){audio[20]=215+i;bt_write(audio,398);}
+   const auto count=delivered.size();pump();
+   const bool skip=delay>=48||(delay>=32&&depth>=4);
+   if(skip&&depth==1)assert(delivered.size()==count);
+   else assert(delivered.size()==count+1&&delivered.back()==215+skip);
+   bt_discard_audio();
+  }
+ }
+ const auto expired=g_audio_transport_stats.expired;
+ for(int i=0;i<5;i++){audio[20]=220+i;bt_write(audio,398);now+=11;}
+ pump();assert(delivered.back()==222&&g_audio_transport_stats.expired==expired+2);
+ bt_discard_audio();
+ uint8_t oversized[399]={0x36};bt_write(oversized,399);assert(send_fifo.empty());
+ // A lost callback can only rearm once per 100 ms. No sends on an empty queue.
+ cfg.auto_haptics_enable=0;
+ int before=requests;
+ rearm_stalled_output(now+500);assert(requests==before);
+ now=0xffffffd0;bt_write(audio,398);before=requests;
+ rearm_stalled_output(now+99);assert(requests==before);
+ rearm_stalled_output(now+100);rearm_stalled_output(now+101);
+ assert(requests==before+1&&g_audio_transport_stats.ready_rearms==1);
+ now+=130;
+ uint8_t control[78]={0x31};control[20]=42;bt_write(control,78);
+ audio[20]=43;bt_write(audio,398);
+ control[20]=44;bt_write(control,78);
+ pump();assert(delivered.back()==42);
+ pump();assert(delivered.back()==43);
+ pump();assert(delivered.back()==44&&!queued_controls&&!native_queued);
+ assert(recovery_requests==0);
+ // Repeated bursts of unavailable transport followed by four send credits.
+ const auto count=delivered.size();
+ for(int cycle=0;cycle<100;cycle++){
+  for(int i=0;i<18;i++){now+=11;audio[20]=i;bt_write(audio,398);}
+  for(int j=0;j<4;j++)pump();
+  assert(delivered.back()==16&&!pending_send_valid);
+ }
+ assert(delivered.size()==count+400&&recovery_requests==0);
+ uint8_t diag[55]{};diag[54]=0xaa;bt_diagnostic_snapshot(diag);
+ assert(diag[38]==1&&diag[44]==1&&diag[54]==0xaa&&g_audio_transport_stats.first_stall_ms!=0);
+ bt_discard_audio();
+ // Replay a full queue of distinct controller states, including trigger releases.
+ cfg.auto_haptics_enable=0;
+ const auto audio_before=g_audio_transport_stats.sent;
+ const auto ctrl_before=g_audio_transport_stats.controls_sent;
+ for(int i=0;i<10;++i){control[3]=12;control[13]=i;control[20]=i;bt_write(control,78);}
+ assert(queued_controls==10);
+ int seen=0;
+ for(int i=0;i<300;++i){
+  now+=11;audio[20]=222;bt_write(audio,398);assert(reserved_valid);
+  pump();
+  if(delivered.back()!=222){
+   assert(delivered.back()==seen%200);++seen;
+   control[13]=(seen+9)%200;control[20]=control[13];bt_write(control,78);
+  }
+ }
+ assert(g_audio_transport_stats.sent-audio_before==100);
+ assert(g_audio_transport_stats.controls_sent-ctrl_before==200&&seen==200);
+ assert(queued_controls==10);
+ bt_discard_audio();while(!send_fifo.empty())pump();
+ // Adjacent RGB updates coalesce under load. A changed trigger must survive.
+ control[4]=4;control[13]=3;control[20]=1;
+ for(int i=1;i<=6;i++){control[47]=i;bt_write(control,78);}
+ control[13]=5;control[20]=2;bt_write(control,78);
+ pump();assert(delivered.back()==1&&pending_send.data[48]==6&&queued_controls==1);
+ pump();assert(delivered.back()==2&&g_audio_transport_stats.merged_lights==5);
+ // Full lighting FIFO must admit a subsequent trigger release.
+ const unsigned lost=g_audio_transport_stats.control_drops;
+ control[13]=3;control[20]=3;
+ for(int i=0;i<10;i++){control[47]=i;bt_write(control,78);}
+ control[13]=5;control[20]=4;bt_write(control,78);
+ assert(g_audio_transport_stats.control_drops==lost&&queued_controls==10);
+ pump();assert(delivered.back()==3&&pending_send.data[48]==9);
+ pump();assert(delivered.back()==4&&!queued_controls);
+ // Mixed packets carry state and must not bypass controls.
+ cfg.auto_haptics_enable=1;
+ control[4]=0;control[20]=10;bt_write(control,78);control[20]=11;bt_write(control,78);
+ bt_write(audio,398);assert(!reserved_valid);
+ pump();assert(delivered.back()==10);pump();assert(delivered.back()==11);pump();
+ cfg.auto_haptics_enable=0;
+ // A retry keeps its place, then the newest waiting native frame recovers.
+ control[4]=0;
+ for(int i=0;i<4;i++){control[20]=i;bt_write(control,78);}
+ audio[20]=90;bt_write(audio,398);
+ status=1;pump();assert(pending_send_valid);
+ status=0;now++;pump();assert(delivered.back()==0);
+ now+=125;audio[20]=91;bt_write(audio,398);pump();
+ assert(delivered.back()==91&&g_audio_transport_stats.starvation_recoveries>0);
+ while(!send_fifo.empty())pump();
+ assert(!reserved_valid&&queued_controls==0);
+ puts("PASS: saturated native 100/300, controls 200/300, RGB merge, trigger release, retry and starvation recovery");
  puts("PASS: ordered delivery, transient recovery, native retention, bounded retries, stale-head scan, wrap and per-frame policy");
 }
 """
@@ -941,6 +1144,7 @@ run('native-continuity',continuity_code)
 # Consume actual encoded frames once, in order; never wait for core1.
 s=(root/'src/audio.cpp').read_text(encoding='utf-8')
 run('speaker-payload-route-change',r"""
+#include "bt.h"
 #include <cstdint>
 #include <cstring>
 #include <cassert>
@@ -1011,6 +1215,42 @@ int main(){
 """)
 
 s=(root/'src/main.cpp').read_text(encoding='utf-8')
+gyro_start=s.index('    const bool gyro_mouse = cfg.gyro_output')
+gyro_end=s.index('    auto rd16 =',gyro_start)
+deadzone=s.index('    if (horiz > -12',gyro_end)
+stick=s.index('    // Scale: sens 1-100',deadzone)
+run('gyro-input-routing',r"""
+#include <cstdint>
+#include <cassert>
+#include <initializer_list>
+struct Config { int gyro_mode=2, gyro_output=0, stick_mouse=1, touch_mouse=1; } cfg;
+uint64_t gyro_previous_us=0,clock_us=0,last_dt=0;
+bool paused=false;
+bool macro_gyro_paused(){return paused;}
+bool macro_motion_capturing(){return false;}
+uint64_t time_us_64(){return clock_us;}
+int mouse_count=0,stick_count=0;
+void gyro_emit_mouse(int,int,const Config&,uint64_t dt){++mouse_count;last_dt=dt;}
+void sample(int horiz){
+ uint8_t d[63]={};int pitch=0;
+ clock_us+=1250;
+"""+s[gyro_start:gyro_end]+s[deadzone:stick]+r"""
+ ++stick_count;
+}
+int main(){
+ sample(500);assert(stick_count==1&&!mouse_count);
+ for(int dest:{1,2}){
+  cfg.gyro_output=dest;sample(500);
+  for(int i=0;i<40;i++)sample(0);
+  sample(500);assert(last_dt==1250);
+  paused=true;for(int i=0;i<60;i++)sample(500);
+  paused=false;sample(500);assert(last_dt==1250);
+  cfg.gyro_mode=1;for(int i=0;i<60;i++)sample(500);
+  cfg.gyro_mode=2;sample(500);assert(last_dt==1250);
+ }
+ assert(mouse_count==8&&stick_count==1);
+}
+""")
 a=s.index('        const uint32_t audio_started_us');b=s.index('        interrupt_loop();',a)
 run('usb-catchup',r"""
 #include <cstdint>
@@ -1020,7 +1260,8 @@ unsigned bytes=0,now=0,cost=100,calls=0,polls=0,tasks=0;bool progress=true;
 unsigned tud_audio_available(){return bytes;}uint32_t time_us_32(){return now;}
 void audio_loop(){++calls;now+=cost;if(progress)bytes=bytes>384?bytes-384:0;}
 void cyw43_arch_poll(){++polls;}void tud_task(){++tasks;}
-void usb_profile_event_task(){}
+bool report_dirty=false;
+void usb_profile_event_task(bool){}
 void service(){
 """+s[a:b]+r"""
 }
@@ -1073,18 +1314,31 @@ run('speaker-pcm-identity',r"""
 #include <cstdio>
 #define __not_in_flash_func(x) x
 struct Stats{uint32_t pcm_created=0,pcm_dropped=0;}g_speaker_stats;
-"""+s[s.index('struct audio_raw_element'):s.index('// Three fixed blocks')]+r"""
-audio_raw_element speaker_blocks[3];std::deque<uint8_t> free_speaker_blocks{0,1,2},audio_fifo;
+"""+s[s.index('struct audio_raw_element'):s.index('static queue_t free_speaker_blocks;')]+r"""
+std::deque<uint8_t> free_speaker_blocks{0,1,2},audio_fifo;
 bool queue_try_remove(std::deque<uint8_t>*q,uint8_t*p){if(q->empty())return false;*p=q->front();q->pop_front();return true;}
 bool queue_try_add(std::deque<uint8_t>*q,uint8_t*p){unsigned cap=q==&audio_fifo?2:3;if(q->size()==cap)return false;q->push_back(*p);return true;}
 bool queue_is_full(std::deque<uint8_t>*q){return q->size()==2;}
 void release_speaker_block(uint8_t i){assert(queue_try_add(&free_speaker_blocks,&i));}
 """+extract(s,'static void __not_in_flash_func(publish_speaker_block)')+r"""
-int main(){float pcm[1024]{};
- for(int i=0;i<5;i++)publish_speaker_block(i%2==0?nullptr:pcm,1,1+i%2,i%2==0);
+int main(){
+ for(int i=0;i<5;i++){
+  speaker_blocks[producer_block].data[0]=float(i);
+  publish_speaker_block(1,1+i%2,i%2==0);
+ }
+ assert(free_speaker_blocks.size()==1&&audio_fifo.size()==2);
  assert(g_speaker_stats.pcm_created==5&&g_speaker_stats.pcm_dropped==3);
- uint8_t i;assert(queue_try_remove(&audio_fifo,&i));assert(speaker_blocks[i].sequence==4&&speaker_blocks[i].channels==2&&!speaker_blocks[i].muted);
+ uint8_t i;assert(queue_try_remove(&audio_fifo,&i));assert(i!=producer_block&&speaker_blocks[i].data[0]==3&&speaker_blocks[i].sequence==4&&speaker_blocks[i].channels==2&&!speaker_blocks[i].muted);
  release_speaker_block(i);assert(queue_try_remove(&audio_fifo,&i));assert(speaker_blocks[i].sequence==5&&speaker_blocks[i].channels==1&&speaker_blocks[i].muted);
+ auto held=i;
+ for(int n=0;n<1000;n++){
+  assert(producer_block!=held);
+  speaker_blocks[producer_block].data[0]=float(n);
+  publish_speaker_block(2,2,false);
+  assert(audio_fifo.size()==(n?2:1)&&free_speaker_blocks.size()==(n?0:1));
+ }
+ assert(speaker_blocks[held].sequence==5&&speaker_blocks[held].data[0]==4);
+ release_speaker_block(held);
  puts("PASS: source identities survive PCM overflow; drops counted before encoder");}
 """)
 
@@ -1097,6 +1351,7 @@ run('native-route-elision',r"""
 #include <cstdio>
 #include <algorithm>
 #include "haptic_mix.h"
+#include "speaker_resample.h"
 using std::clamp;
 int main(){
  int skipped=0,checks=0;
@@ -1122,13 +1377,12 @@ int main(){
    ++checks;
   }
  }
- float in_buf[1024];struct {float data[1024];bool muted;} audio_element{};
- int nframes=512;
+ struct {float data[1024];bool muted;} audio_element{};
  for(auto &x:audio_element.data)x=.25f;
  for(bool muted:{false,true,true,false}){
   audio_element.muted=muted;
-  """+audio_part('if (audio_element.muted) std::fill_n','static WDL_ResampleSample out_buf')+r"""
-  for(float x:in_buf)assert(x==(muted?0.f:.25f));
+  """+audio_part('static float out_buf[480 * 2];','static uint8_t out[200];')+r"""
+  for(float x:out_buf)assert(x==(muted?0.f:.25f));
  }
  printf("PASS: %d route checks, %d skipped native channel conversions, muted tail and restore",checks,skipped);
 }

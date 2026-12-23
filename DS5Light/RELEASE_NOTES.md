@@ -1,3 +1,27 @@
+# v1.2.9
+
+### English
+
+Use `DS5Light-win-x64-v1.2.9.zip` with `ds5-studio-light_v60.uf2` for Raspberry Pi Pico 2 W.
+
+- **Bluetooth and wake.** Studio now cancels pending sleep disconnects when the controller reconnects. The OLED connection indicator now checks for fresh input reports. Pairing uses the DualSense or Edge device ID when advertised. The firmware disables local AFH channel assessment and checks the result to reduce periodic input gaps. Short gaps can still occur.
+- **Audio and haptics.** Studio recovers stalled Bluetooth output, converts controller speaker audio at a fixed ratio and hands off PCM buffers without copying each block. Haptic resampling and filter tuning stay the same. If the selected Pico output is disabled, DS5Light points you to Windows sound settings.
+- **Pico settings.** You can save device power settings while Windows has the controller microphone open. Audio may pause briefly during the save.
+- **Profiles and controls.** New Shift mappings start enabled for the current profile. Double-tap mappings keep separate timing windows. The app checks for changes during backup restoration and clears stale game associations when a preset slot is reassigned.
+
+**If you’re using DS5Light for the first time or upgrading from a version earlier than v1.2.2**, apply the Mix or Replace preset under **Studio settings → Profile slots → Recommended presets** before using audio haptics. Back up the destination slot before saving. Haptic strength depends on Windows and game volume.
+
+### 한국어
+
+Windows 앱 `DS5Light-win-x64-v1.2.9.zip`과 Raspberry Pi Pico 2 W용 펌웨어 `ds5-studio-light_v60.uf2`를 함께 사용하세요.
+
+- **Bluetooth 연결과 절전 복귀.** 패드를 다시 연결하면 절전 진입 시 예약된 연결 해제를 취소합니다. OLED 연결 표시에 패드의 입력 수신 상태도 반영합니다. 페어링 시 듀얼센스와 엣지가 제공하는 장치 ID를 확인합니다. 주기적인 입력 공백을 줄이기 위해 Pico의 AFH 채널 평가를 끄고 적용 상태를 확인합니다. 짧은 입력 공백은 남을 수 있습니다.
+- **오디오·햅틱.** Bluetooth 출력이 멈췄을 때 복구 처리를 개선했습니다. 패드 스피커에 고정 비율 리샘플링을 적용하고 PCM 버퍼 복사를 줄였습니다. 햅틱 리샘플링과 필터 설정은 유지했습니다. Pico 출력이 비활성화되어 있으면 앱에서 Windows 소리 설정을 안내합니다.
+- **Pico 전역 설정.** Windows에서 패드 마이크를 사용 중일 때도 절전 설정을 저장할 수 있습니다. 저장 중 오디오가 잠시 끊길 수 있습니다.
+- **프로필과 매핑.** 새 시프트 레이어 키는 현재 프로필에서 기본으로 켜집니다. 두 번 누르기 매핑은 항목별로 입력 시간을 판정합니다. 백업 복원 중 설정 변경을 확인하고, 프리셋 슬롯의 게임을 바꾸면 이전 게임과의 연결을 정리합니다.
+
+**처음 사용하거나 v1.2.2보다 오래된 버전에서 업그레이드하는 경우**, 오디오햅틱 사용 전에 **Studio 설정 → 프로필 슬롯 → 추천 프리셋**에서 믹스 또는 대체 프리셋을 적용하세요. 저장하기 전에 대상 슬롯을 백업하세요. 햅틱 세기는 Windows와 게임 음량의 영향을 받습니다.
+
 # v1.2.8
 
 ### English

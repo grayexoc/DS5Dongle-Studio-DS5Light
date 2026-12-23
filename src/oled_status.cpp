@@ -458,7 +458,7 @@ void draw_audio_haptics_graph(uint32_t now) {
 void draw_status() {
     memset(framebuffer, 0, sizeof(framebuffer));
 
-    const bool connected = bt_is_connected();
+    const bool connected = bt_is_ready() && !bt_input_stale();
     static int8_t rssi = 0;
     static uint32_t last_rssi_request_ms = 0;
     static bool rssi_requested = false;

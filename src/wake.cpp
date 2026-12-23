@@ -192,6 +192,13 @@ void wake_note_usb_reconnect(void) {
     suspend_at_us = 0;
 }
 
+static void begin_host_suspend(uint64_t now) {
+    // Polling and the USB callback may report the same suspend in either order.
+    if (host_suspended) return;
+    suspend_at_us = bt_link_up && now >= reconnect_until_us ? now : 0;
+    host_suspended = true;
+}
+
 extern "C" void tud_suspend_cb(bool remote_wakeup_en) {
     WAKE_DBG("tud_suspend_cb remote_wakeup_en=%d prev_state=%s",
              (int)remote_wakeup_en, wake_state_name(state));
@@ -210,8 +217,7 @@ extern "C" void tud_suspend_cb(bool remote_wakeup_en) {
     // a real sleep/shutdown). A spurious hub suspend is filtered by the debounce below, not a
     // gate -- it resumes and tud_resume_cb / tud_mount_cb cancel the pending power-off first.
     // Do NOT gate this on enable_wake, or the controller stops powering off on shutdown.
-    suspend_at_us = time_us_64();
-    host_suspended = true;
+    begin_host_suspend(time_us_64());
     host_resumed_event = false;
 
     // Everything below is the wake-UP path (press a key to wake the host) -- enable_wake only.
@@ -228,6 +234,7 @@ extern "C" void tud_suspend_cb(bool remote_wakeup_en) {
 }
 
 void wake_on_bt_connect(void) {
+    suspend_at_us = 0;  // A previous link cannot own this connection.
     bt_link_up = true;                     // track regardless of the wake setting
     if (!get_config().enable_wake) return;
     critical_section_enter_blocking(&wake_cs);
@@ -300,6 +307,7 @@ void wake_on_bt_input(const uint8_t *hid_input, uint16_t len) {
 }
 
 void wake_on_bt_disconnect(void) {
+    suspend_at_us = 0;
     bt_link_up = false;
     critical_section_enter_blocking(&wake_cs);
     // A wake already in progress must still send its keyboard release.
@@ -359,8 +367,7 @@ void wake_task(void) {
     {
         const bool tu_susp = tud_suspended();
         if (tu_susp && !host_suspended) {
-            host_suspended = true;
-            if (suspend_at_us == 0) suspend_at_us = now;
+            begin_host_suspend(now);
             // Not necessarily a miss: TinyUSB sets its suspended flag in the
             // INTERRUPT handler but dispatches tud_suspend_cb() later from
             // tud_task(), so polling can legitimately win that race by a few
@@ -385,7 +392,7 @@ void wake_task(void) {
     // window (a genuine host sleep/shutdown). Runs regardless of enable_wake -- it is a
     // battery-save, not part of the wake-UP path. A transient hub suspend will already have
     // been cancelled by tud_resume_cb / tud_mount_cb before this fires.
-    if (suspend_at_us != 0 && host_suspended &&
+    if (suspend_at_us != 0 && bt_link_up && host_suspended && now >= suspend_at_us &&
         now - suspend_at_us >= WAKE_POWEROFF_DEBOUNCE_US) {
         // Drop the LINK rather than asking the controller to power itself off.
         // bt_power_off_controller() queues a feature report that the DualSense has

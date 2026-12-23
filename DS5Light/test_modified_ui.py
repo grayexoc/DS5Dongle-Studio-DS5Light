@@ -312,7 +312,7 @@ class ModifiedUITests(unittest.TestCase):
 
     def test_old_slot_gain_is_explicitly_clamped_and_other_bounds_are_preserved(self):
         app=self.ui
-        for requested,actual in ((0,.5),(.49,.5),(.50,.50),(2.,2.),(4.,3.)):
+        for requested,actual in ((0,1),(.49,1),(.50,1),(1.49,1),(1.5,2),(2.,2.),(2.5,3),(4.,3.)):
             with self.subTest(gain=requested):
                 app.store.slots[0]=dict(name='Saved',game_exe='',scope='device',channels=0,input='',output='',
                                         controls=dict(asdict(app.controls),gain=requested))
@@ -320,7 +320,7 @@ class ModifiedUITests(unittest.TestCase):
                 self.assertEqual(app.gain.get(),actual*100)
                 self.assertEqual(app.controls.gain,actual)
                 self.assertEqual(app.store.slots[0]['controls']['gain'],requested)
-                self.assertEqual('지원 최솟값' in app.notice.get(),requested<.5)
+                self.assertEqual('조정했습니다' in app.notice.get(),requested!=actual)
 
     def test_footer_height_is_reserved_for_all_statuses(self):
         self.root.update_idletasks()
@@ -539,11 +539,14 @@ class ModifiedUITests(unittest.TestCase):
         destination=self.ui.destination.get()
         self.ui._process_snapshot=[dict(name='Game.exe',pid=123,started=1.,cpu=1.)]
         self.ui.render_games()
-        self.assertEqual(self.ui.gain.get(),125); self.assertEqual(self.ui.strength.get(),80)
+        self.assertEqual(self.ui.gain.get(),100); self.assertEqual(self.ui.strength.get(),80)
         self.assertEqual(self.ui.destination.get(),destination)
         self.assertTrue(self.ui.auto_apply_game.get())
         self.ui.gain.set(110); self.ui.update_controls(); self.ui.render_games()
         self.assertEqual(self.ui.gain.get(),110)  # List refresh must preserve unsaved edits.
+        self.ui._process_snapshot[0]['started']=2.
+        self.ui._sync_game_preset()
+        self.assertEqual(self.ui.gain.get(),100)
 
     def test_game_link_is_committed_only_when_saved(self):
         self.ui.scope.set('process'); self.ui.desired_game='Game.exe'

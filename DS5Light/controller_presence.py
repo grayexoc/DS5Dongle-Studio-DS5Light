@@ -63,7 +63,7 @@ class ControllerPresence:
         self.last_phase=phase;self.last_errors=errors;self.stalled=stalled
         if (not path or paused or engine.stop_event.is_set() or not self.active
                 or self.busy or now<self.next_check):return
-        self.next_check=now+min(12.,self.INTERVAL*2**max(0,self.misses-1));self.busy=True
+        self.next_check=now+min(12.,self.INTERVAL*2**min(3,max(0,self.misses-1)));self.busy=True
         serial=self.serial;generation=self.generation
         def work():
             try:

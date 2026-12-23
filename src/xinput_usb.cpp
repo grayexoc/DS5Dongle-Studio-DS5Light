@@ -30,6 +30,7 @@ static_assert(sizeof(gamepad) == 40 && gamepad[21] == 0x13 && gamepad[22] == out
 alignas(4) uint8_t input[20]{};
 alignas(4) uint8_t output[32]{};
 bool endpoints_open = false;
+volatile uint32_t input_submit_failures = 0, input_submit_misses = 0;
 bool output_retry_pending = false;
 uint32_t output_retry_started_ms = 0;
 bool host_rumble = false;
@@ -152,5 +153,10 @@ void xinput_disconnect() { reset(usb_port); }
 
 void xinput_send_report(const uint8_t *dualsense_report) {
     xinput_encode_report(input, dualsense_report);
-    usbd_edpt_xfer(usb_port, input_ep, input, sizeof(input));
+    if (usbd_edpt_xfer(usb_port, input_ep, input, sizeof(input))) return;
+    input_submit_failures = input_submit_failures + 1;
+    // One retry while the same sample is current. Never replay it after a reset.
+    if (endpoints_open && tud_ready() && !usbd_edpt_busy(usb_port, input_ep) &&
+        usbd_edpt_xfer(usb_port, input_ep, input, sizeof(input))) return;
+    input_submit_misses = input_submit_misses + 1;
 }

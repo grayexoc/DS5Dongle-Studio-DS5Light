@@ -14,6 +14,23 @@ def decode(raw):
     return int.from_bytes(raw[6:10],'little')
 
 
+def renew_subscription(device, last):
+    # Old firmware ignores the hint and replies on the interrupt endpoint.
+    if last is not None:
+        hint = b'\x8fSLPR\x01' + last.to_bytes(4, 'little') + bytes(6)
+        try:
+            device.send_feature_report(hint)
+        except (AttributeError, OSError):
+            pass
+    raw = bytes(device.get_feature_report(0x8f, 16))
+    if len(raw) == 16 and raw[-1] == 1 and last is not None:
+        if decode(raw[:-1] + b'\0') != last:
+            raise ValueError('Invalid Studio renewal sequence')
+        return True
+    decode(raw)
+    return False
+
+
 def same_device(row,identity):
     if row.get('usage_page')!=0xff00 or row.get('usage')!=0x52:return False
     if identity.edge_serial_present is False:
@@ -65,8 +82,8 @@ class ProfileEvents:
                     if ack_until is not None and now>=ack_until:
                         raise TimeoutError('Studio profile notification unavailable')
                     if now>=renew:
-                        decode(device.get_feature_report(0x8f,16))
-                        now=time.monotonic();renew=now+30;ack_until=now+3
+                        quiet=renew_subscription(device,last)
+                        now=time.monotonic();renew=now+30;ack_until=None if quiet else now+3
                     raw=device.read(16,1000)
                     if not raw:continue
                     seq=decode(raw)

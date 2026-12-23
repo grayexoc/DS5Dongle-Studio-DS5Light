@@ -177,8 +177,27 @@ class DiagnosticTests(unittest.TestCase):
         struct.pack_into('<9IH', counters, 9, 0xffffffff, 2, 3, 4, 5, 6, 7, 8, 9, 10)
         self.assertEqual(decode_transport(counters)['sent'], 0xffffffff)
         self.assertEqual(decode_transport(counters)['queue_depth'], 10)
+        self.assertNotIn('native_trimmed',decode_transport(counters))
+        struct.pack_into('<BBIIIH',counters,47,1,0,125,8,123456,65535)
+        stats=decode_transport(counters)
+        self.assertEqual((stats['native_trimmed'],stats['ready_rearms'],stats['first_stall_ms'],
+                          stats['max_native_gap_ms']),(125,8,123456,65535))
         for bad in (bytes(63), data[:20], response(1)):
             with self.assertRaises(ValueError):decode_status(bad)
+
+    def test_control_traffic_requires_new_page_and_preserves_legacy_transport(self):
+        from device_diagnostics import decode_control_traffic
+        page = response(1)
+        page[47] = 1
+        self.assertNotIn('control_diagnostics',decode_transport(page))
+        page[48] = 1
+        self.assertTrue(decode_transport(page)['control_diagnostics'])
+        with self.assertRaises(ValueError):decode_control_traffic(page)
+        page = response(7)
+        struct.pack_into('<10I5B',page,9,*range(1,11),8,0,1,10,49)
+        counters = decode_control_traffic(page)
+        self.assertEqual((counters['reserved_sent'],counters['starvation_recoveries'],
+                          counters['queued_controls'],counters['pending_report']),(8,10,8,49))
 
     def test_tagged_requests_require_version_page_and_unique_tag(self):
         client = Client()
@@ -394,6 +413,27 @@ class DiagnosticTests(unittest.TestCase):
 
 
 class AudioRecoveryTests(unittest.TestCase):
+    def test_start_failure_checks_only_bound_pico_once(self):
+        from audio import Engine
+        engine = Engine.__new__(Engine)
+        engine.binding = Mock()
+        engine.binding.snapshot.return_value = DeviceIdentity(hid_path=b'p', container_id='pico')
+        row = dict(id='out', state=2, container_id='other')
+        inventory = dict(endpoints=[row], complete=True)
+        with patch('windows_audio.snapshot', return_value=inventory) as probe:
+            self.assertFalse(engine._disabled_output())
+            row['container_id'] = 'pico'
+            self.assertFalse(engine._disabled_output())
+            probe.assert_called_once_with(False, include_inactive=True)
+            engine._checked_output = None
+            self.assertTrue(engine._disabled_output())
+            engine._checked_output = None
+            inventory['complete'] = False
+            self.assertFalse(engine._disabled_output())
+            engine._checked_output = None
+            probe.side_effect = OSError()
+            self.assertFalse(engine._disabled_output())
+
     def test_only_verified_active_four_channel_output_is_rebound(self):
         identity = DeviceIdentity(container_id='pico')
         other = dict(name='DualSense', endpoint_id='other', container_id='other', maxOutputChannels=4)

@@ -23,6 +23,7 @@
 #include "rear_route_lease.h"
 #include "bt.h"
 #include "resample.h"
+#include "speaker_resample.h"
 #include "tusb.h"
 #include <algorithm>
 #include <cmath>
@@ -43,6 +44,7 @@
 #define OUTPUT_CHANNELS   2
 #define SAMPLE_SIZE       64
 #define REPORT_SIZE       398
+static_assert(REPORT_SIZE <= BT_INTERRUPT_PAYLOAD_MAX);
 #define REPORT_ID         0x36
 constexpr uint16_t speaker_tag_offset = 142;
 constexpr uint16_t speaker_payload_size = 200;
@@ -255,8 +257,9 @@ struct audio_raw_element {
     bool muted;
     float data[512 * 2];
 };
-// Three fixed blocks: at most two waiting and one owned by the encoder.
-static audio_raw_element speaker_blocks[3];
+// One producer, two queued, one encoder. Only exchange indices after a full block.
+static audio_raw_element speaker_blocks[4];
+static uint8_t producer_block = 3;
 static queue_t free_speaker_blocks;
 
 static void __not_in_flash_func(release_speaker_block)(uint8_t index) {
@@ -269,7 +272,7 @@ static void __not_in_flash_func(discard_speaker_queue)() {
     while (queue_try_remove(&audio_fifo, &index)) release_speaker_block(index);
 }
 
-static void __not_in_flash_func(publish_speaker_block)(const float *samples, uint32_t generation,
+static void __not_in_flash_func(publish_speaker_block)(uint32_t generation,
                                                      uint8_t channels, bool muted) {
     const uint32_t sequence = ++g_speaker_stats.pcm_created;
     uint8_t index;
@@ -279,11 +282,11 @@ static void __not_in_flash_func(publish_speaker_block)(const float *samples, uin
         free = true;
     }
     if (!free) { ++g_speaker_stats.pcm_dropped; return; }
+    std::swap(index, producer_block);
     speaker_blocks[index].sequence = sequence;
     speaker_blocks[index].generation = generation;
     speaker_blocks[index].channels = channels;
     speaker_blocks[index].muted = muted;
-    if (!muted) memcpy(speaker_blocks[index].data, samples, sizeof(speaker_blocks[index].data));
     if (queue_is_full(&audio_fifo)) {
         uint8_t old;
         if (queue_try_remove(&audio_fifo, &old)) { ++g_speaker_stats.pcm_dropped; release_speaker_block(old); }
@@ -343,6 +346,14 @@ static void reset_mic_stream() {
     ++mic_stream_generation;
     tud_audio_clear_ep_in_ff();
     while (queue_try_remove(&mic_fifo, nullptr)) {}
+}
+
+void audio_restart_after_policy_save() {
+    // Flash writes pause both cores. Discard audio from before that pause while
+    // keeping the USB alternate settings and the Bluetooth link in place.
+    audio_reset_stream();
+    bt_discard_audio();
+    if (mic_active) reset_mic_stream();
 }
 
 void audio_mic_policy_changed() {
@@ -454,7 +465,6 @@ void __not_in_flash_func(audio_loop)() {
     const bool connected = bt_is_ready();
     if (audio_link_active.exchange(connected, std::memory_order_relaxed) != connected) __sev();
     static bool was_connected = false;
-    static float audio_buf[512 * 2];
     static uint audio_buf_pos = 0;
     static int8_t haptic_buf[SAMPLE_SIZE];
     static int haptic_buf_pos = 0;
@@ -491,7 +501,7 @@ void __not_in_flash_func(audio_loop)() {
     const bool speaker_enabled = connected && (!get_config().disable_speaker || chiming);
 #if !DISABLE_SPEAKER_PROC
     // Observe transitions even when no USB audio arrives. Never reset core1's
-    // encoder/resampler here: the worker owns those objects.
+    // encoder here: the worker owns it.
     static bool speaker_was_headset = false;
     const bool speaker_route_changed = speaker_was_headset != plug_headset;
     if (speaker_enabled != speaker_was_enabled || reset_stream || speaker_route_changed) {
@@ -539,7 +549,11 @@ void __not_in_flash_func(audio_loop)() {
         mic_generation = mic_stream_generation;
     }
     if (!mic_stream_active) {
-        while (queue_try_remove(&mic_decode_fifo, nullptr)) {}
+        static uint32_t last_drain_ms = 0;
+        if (mic_now - last_drain_ms >= 20) {
+            last_drain_ms = mic_now;
+            while (queue_try_remove(&mic_decode_fifo, nullptr)) {}
+        }
     } else if (!mic_pending && queue_try_remove(&mic_decode_fifo, &mic_pb) &&
                mic_pb.generation == mic_stream_generation) {
         // The controller mic is mono, but the USB descriptor presents a 2-channel
@@ -862,10 +876,11 @@ void __not_in_flash_func(audio_loop)() {
             spk_l_out = std::clamp(spk_l_out + cue, -1.0f, 1.0f);
             spk_r_out = std::clamp(spk_r_out + cue, -1.0f, 1.0f);
         }
+        auto *audio_buf = speaker_blocks[producer_block].data;
         audio_buf[audio_buf_pos++] = spk_l_out;
         audio_buf[audio_buf_pos++] = spk_r_out;
         if (audio_buf_pos == 512 * 2) {
-            publish_speaker_block(audio_buf, speaker_generation, plug_headset ? 2 : 1,
+            publish_speaker_block(speaker_generation, plug_headset ? 2 : 1,
                                   speaker_block_muted);
             audio_buf_pos = 0;
             speaker_block_muted = true;
@@ -1236,7 +1251,7 @@ void audio_init() {
 
 static OpusEncoder *encoder;
 static OpusDecoder *decoder; // mic decoder
-static WDL_Resampler resampler_audio;
+
 
 // Speaker path: USB OUT PCM (core0 audio_fifo) -> resample -> opus encode ->
 // the bounded result queue for the haptics/speaker BT report. Non-blocking so core1 can also
@@ -1250,7 +1265,6 @@ static void __not_in_flash_func(encode_speaker_block)(const audio_raw_element &a
     static uint32_t worker_generation = 0;
     static unsigned muted_blocks = 0;
     if (worker_generation != audio_element.generation) {
-        resampler_audio.Reset();
         if (opus_encoder_ctl(encoder, OPUS_RESET_STATE) != OPUS_OK ||
             opus_encoder_ctl(encoder, OPUS_SET_FORCE_CHANNELS(audio_element.channels)) != OPUS_OK) {
             ++g_speaker_stats.encode_failed;
@@ -1268,15 +1282,9 @@ static void __not_in_flash_func(encode_speaker_block)(const audio_raw_element &a
         return;
     }
     muted_blocks = audio_element.muted ? std::min(muted_blocks + 1, silence_tail_blocks) : 0;
-    // 将 512 frames 重采样成 480 frames 以解决噪音问题。感谢 @Junhoo
-    WDL_ResampleSample *in_buf;
-    int nframes = resampler_audio.ResamplePrepare(512, 2, &in_buf);
-    if (nframes < 0 || nframes > 512 || in_buf == nullptr) { ++g_speaker_stats.encode_failed; return; }
-    // Muted blocks carry metadata only. Feed zeroes while the codec tail settles.
-    if (audio_element.muted) std::fill_n(in_buf, nframes * 2, 0.0f);
-    else std::copy_n(audio_element.data, nframes * 2, in_buf);
-    static WDL_ResampleSample out_buf[480 * 2];
-    if (resampler_audio.ResampleOut(out_buf, nframes, 480, 2) != 480) { ++g_speaker_stats.encode_failed; return; }
+    static float out_buf[480 * 2];
+    if (audio_element.muted) std::fill_n(out_buf, 480 * 2, 0.0f);
+    else speaker_resample(audio_element.data, out_buf);
 
     static uint8_t out[200];
     const opus_int32 encoded_bytes = opus_encode_float(
@@ -1383,10 +1391,7 @@ void __not_in_flash_func(core1_entry)() {
         audio_worker_failed.store(true, std::memory_order_release);
         return;
     }
-    resampler_audio.SetMode(true, 0, false);
-    resampler_audio.SetRates(51200, 48000);
-    resampler_audio.SetFeedMode(true);
-    resampler_audio.Prealloc(2, 512, 480);
+
     decoder = opus_decoder_create(48000, MIC_CHANNELS, &error);
     if (error == OPUS_OK && decoder != nullptr) {
         mic_decoder_ready.store(true, std::memory_order_release);

@@ -20,10 +20,15 @@ start = bt.index('void bt_diagnostic_snapshot(')
 counter = bt[start:bt.index('\n}', start) + 2]
 stats = bt[bt.index('struct AudioTransportStats {'):bt.index('constexpr uint32_t kMixedAudioAgeMs')]
 stats = stats[:stats.index('void bt_diagnostic_snapshot(')]
+start = bt.index('void bt_control_snapshot(')
+counter += '\n' + bt[start:bt.index('\n}', start) + 2]
 state_source = (root / 'src/state_mgr.cpp').read_text(encoding='utf-8')
 state_start = state_source.index('bool state_output_test(')
 start_test = state_source[state_start:state_source.index('\n}', state_start) + 2]
 code = r'''
+#include "scan_probe.h"
+ScanProbe probe;
+void bt_scan_snapshot(uint8_t *out){probe.snapshot(out);}
 #include <cassert>
 #include <cstdint>
 #include <cstring>
@@ -59,6 +64,7 @@ void manual_power_note_activity(unsigned){++activity;}
 void state_rumble_reset(){++starts;}
 bool bt_is_connected(){return true;}
 bool bt_is_ready(){return ready;}
+bool stale=false;bool bt_input_stale(){return stale;}
 bool serial_hidden=false,serial_save_ok=true;unsigned serial_writes=0;
 bool device_usb_serial_hidden(){return serial_hidden;}
 bool device_set_usb_serial_hidden(bool value){++serial_writes;if(!serial_save_ok)return false;serial_hidden=value;return true;}
@@ -93,6 +99,8 @@ uint32_t get_absolute_time(){return 1234;}
 uint32_t to_ms_since_boot(uint32_t n){return n;}
 void state_diagnostic_snapshot(uint8_t *p){p[0]=3;p[1]=3;p[9]=1;p[17]=1;}
 unsigned send_fifo=4;bool pending_send_valid=true;
+uint8_t queued_controls=3,native_queued=1;bool reserved_valid=true;
+struct {uint8_t data[2]={0,49};} pending_send;
 unsigned queue_get_level(unsigned *p){return *p;}
 '''+start_test+stats+counter+tag_helper+r'''
 void command(uint8_t id,const uint8_t *buffer,uint16_t bufsize){switch(id){
@@ -106,10 +114,15 @@ int main(){
  assert(r[18]==3&&r[19]==3&&r[27]==1&&r[35]==1&&r[43]==uint8_t(1234));
  assert(r[47]==1&&r[48]==100&&r[50]==200&&r[52]==0x78&&r[55]==0x12&&r[56]==1&&r[57]==1&&r[58]==2);
  assert(r[59]==1&&r[60]==127&&r[61]==128&&r[62]==3);
+ stale=true;command(0x1e,payload,5);assert((pico_settings_reply[9]&3)==1);stale=false;
  assert(starts==0&&activity==0);
  g_audio_transport_stats.sent=0xffffffff;g_audio_transport_stats.retries=9;
  payload[0]=1;command(0x1e,payload,5);r=pico_settings_reply;
- assert(r[9]==255&&r[12]==255&&r[41]==9&&r[45]==5);
+ assert(r[9]==255&&r[12]==255&&r[41]==9&&r[45]==5&&r[48]==1);
+ g_audio_transport_stats.trigger_sent=77;
+ payload[0]=7;command(0x1e,payload,5);r=pico_settings_reply;
+ assert(r[2]==0&&r[17]==77&&r[49]==3&&r[50]==1&&r[51]==1&&r[53]==49);
+ payload[0]=1;
  for(unsigned n=0;n<5;++n){command(0x1e,payload,n);assert(pico_settings_reply[2]==1);}
  payload[0]=2;command(0x1e,payload,5);r=pico_settings_reply;
  assert(r[2]==0&&r[4]==2&&!memcmp(r.data()+5,payload+1,4));
@@ -119,7 +132,10 @@ int main(){
  assert(r[9]==1&&r[10]==3&&r[11]==8&&r[15]==3&&r[19]==2&&r[23]==3&&r[27]==42);
  payload[0]=4;command(0x1e,payload,5);assert(pico_settings_reply[2]==1);
  payload[0]=6;command(0x1e,payload,5);assert(pico_settings_reply[2]==0&&pico_settings_reply[28]==32);
- payload[0]=7;command(0x1e,payload,5);assert(pico_settings_reply[2]==1);
+ payload[0]=8;command(0x1e,payload,5);assert(pico_settings_reply[2]==1);
+ payload[0]=9;probe.connect(0);probe.ready(0);probe.start(1500);probe.complete(1501,0,3);
+ command(0x1e,payload,5);r=pico_settings_reply;
+ assert(r[2]==0&&r[4]==9&&r[9]==3&&r[10]==0&&r[11]==1&&r[12]==1&&r[13]==1&&r[25]==1&&r[62]==0);
  payload[0]=0;mute[0]=1;auto_mode=2;command(0x1e,payload,5);assert((pico_settings_reply[9]&0xe0)==0xe0);
  mute[0]=0;auto_mode=0;
  for(unsigned kind=1;kind<=15;++kind){

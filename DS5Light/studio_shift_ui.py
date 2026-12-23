@@ -47,10 +47,9 @@ class ShiftUI:
         self.shift_key_label.pack(side='right',padx=(8,8))
         self.shift_editor=tk.Frame(host,bg=CARD)
         self.shift_selection=tk.StringVar(value=tr('없음'))
-        self.shift_enabled=tk.BooleanVar()
+        self.shift_enabled=tk.BooleanVar(value=True)
         self.shift_choice=ControllerChoice(self.shift_editor,textvariable=self.shift_selection,values=[tr('없음')]+NAMES[:23])
         self.shift_choice.pack(fill='x',pady=(8,6))
-        self.shift_choice.bind('<<ComboboxSelected>>',lambda _:self.shift_enabled.set(self.shift_selection.get() in NAMES))
         from studio_settings_ui import CircleCheck
         CircleCheck(self.shift_editor,text=tr('현재 프로필에서 사용'),variable=self.shift_enabled,command=lambda:None,background=CARD).pack(anchor='w')
         self.shift_notice=tk.StringVar(value=tr('누르는 동안 시프트 · 미지정 입력은 기본 매핑 상속 · 시프트키는 게임에서 숨김'))
@@ -74,7 +73,7 @@ class ShiftUI:
         self.shift_stamp=copy.deepcopy(self.profile_stamp);self.shift_path=self.path
         bit=int.from_bytes(bytes(row[1][:4]),'little').bit_length()-1 if row else None
         self.shift_selection.set(NAMES[bit] if bit is not None and 0<=bit<23 else tr('없음'))
-        self.shift_enabled.set(bool(row and not self.doc.values.get('macro_disable',0xffffffff)&(1<<row[0])))
+        self.shift_enabled.set(not row or not (self.doc.values.get('macro_disable',0xffffffff) & (1 << row[0])))
         self.shift_editor.pack(fill='x',pady=(4,0))
         if not self.shift_choice.expanded:self.shift_choice.toggle()
 

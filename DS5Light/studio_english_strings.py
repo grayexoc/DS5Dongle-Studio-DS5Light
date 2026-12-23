@@ -4989,7 +4989,7 @@ EN.update({
     '터치패드 움직임을 마우스로 변환합니다. 스틱이나 자이로도 마우스로 출력하면 이동량이 합산됩니다. 게임과 매핑에서도 터치패드 입력을 계속 사용할 수 있습니다.': 'Move the pointer with the touchpad. Stick and gyro mouse movements add to it. The game and mappings can still receive touchpad input.',
     '복원 대상에서 터치패드 마우스 설정을 읽지 못했습니다.': 'Could not read touchpad mouse settings on the restore target.',
     '오디오햅틱 필터': 'Audio haptics filter',
-    '수동 5.1·7.1은 센터·서라운드·LFE를 자동으로 켜고 합산 초과분을 자릅니다. 자동에서 채널 배치를 확인할 수 없으면 첫 스테레오 쌍을 사용합니다.': 'Manual 5.1 and 7.1 include center, surround and LFE and clip peaks above the mix limit. Auto uses the first stereo pair when it cannot verify the channel layout.',
+    '5.1·7.1은 센터·서라운드·LFE를 합산하고 초과분을 자릅니다. 채널 배치를 확인할 수 없으면 앞 두 채널만 사용합니다.': '5.1 and 7.1 mix in center, surround and LFE and clip peaks above the limit. Unverified layouts use only the first two channels.',
     '원본 채널 RMS (dBFS) · ': 'Raw channel RMS (dBFS) · ',
     '전체 범위 도달 샘플 · ': 'Full-scale samples · ',
     '동일 PCM 채널 · ': 'Identical PCM channels · ',

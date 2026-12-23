@@ -159,8 +159,24 @@ def decode_speaker_counters(reply):
 def decode_transport(reply):
     if len(reply) != 63 or reply[:5] != b'\x66\x1e\x00\x01\x01':
         raise ValueError('Invalid diagnostic counters')
-    return dict(zip(COUNTERS, struct.unpack_from('<9I', reply, 9)),
-                queue_depth=struct.unpack_from('<H', reply, 45)[0])
+    result = dict(zip(COUNTERS, struct.unpack_from('<9I', reply, 9)),
+                  queue_depth=struct.unpack_from('<H', reply, 45)[0])
+    if reply[47] == 1:
+        if reply[48] & 1:result['control_diagnostics'] = True
+        result.update(zip(('native_trimmed', 'ready_rearms', 'first_stall_ms', 'max_native_gap_ms'),
+                          struct.unpack_from('<IIIH', reply, 49)))
+    return result
+
+
+def decode_control_traffic(reply):
+    if len(reply) != 63 or reply[:5] != bytes((0x66, 0x1e, 0, 1, 7)):
+        raise ValueError('Invalid control traffic counters')
+    # A combined report can carry several kinds of control.
+    keys = ('controls_sent', 'lighting_sent', 'trigger_sent', 'rumble_sent',
+            'duplicate_controls', 'merged_lights', 'control_drops', 'reserved_sent',
+            'reserved_replaced', 'starvation_recoveries', 'queued_controls',
+            'queued_native', 'reserved_audio', 'peak_controls', 'pending_report')
+    return dict(zip(keys, struct.unpack_from('<10I5B', reply, 9)))
 
 
 class ReportTiming:
@@ -218,7 +234,10 @@ def collect_snapshot(device, identity, audio_stats=None, cancel=lambda: False):
         pages['speaker_counters'] = lambda: decode_speaker_counters(tagged_command(client, 0x1e, 2))
     if status.get('usb_playback_diagnostics'):
         pages['usb_playback'] = lambda: decode_usb_playback(tagged_command(client, 0x1e, 3))
+    pages['control_traffic'] = lambda: decode_control_traffic(tagged_command(client, 0x1e, 7))
     for key, read in pages.items():
+        if key == 'control_traffic' and not report.get('transport', {}).get('control_diagnostics'):
+            continue
         if cancel():
             return report
         try:

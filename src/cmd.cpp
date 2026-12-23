@@ -1122,7 +1122,7 @@ void pico_cmd_set(uint8_t cmd_id, uint8_t const *buffer, uint16_t bufsize) {
                     extern volatile uint16_t g_diag_ch01_peak, g_diag_ch23_peak;
                     extern volatile uint8_t g_diag_actual_ch;
                     reply[2] = 0;
-                    reply[9] = (bt_is_connected() ? 1 : 0) | (bt_is_ready() ? 2 : 0) |
+                    reply[9] = (bt_is_connected() ? 1 : 0) | (bt_is_ready() && !bt_input_stale() ? 2 : 0) |
                         (audio_processing_active() ? 4 : 0) | (audio_haptics_stream_active() ? 8 : 0) |
                         (bt_signal_valid() ? 16 : 0);
                     reply[10] = usb_xinput_active();
@@ -1165,6 +1165,10 @@ void pico_cmd_set(uint8_t cmd_id, uint8_t const *buffer, uint16_t bufsize) {
                     reply[2] = 0; audio_diagnostic_usb_playback(reply + 9);
                 } else if (buffer[0] == 6) {
                     reply[2] = 0; macro_snapshot(reply + 9);
+                } else if (buffer[0] == 7) {
+                    reply[2] = 0; bt_control_snapshot(reply + 9);
+                } else if (buffer[0] == 9) {
+                    reply[2] = 0; bt_scan_snapshot(reply + 9);
                 }
             }
             pico_settings_reply.assign(reply, reply + sizeof(reply));

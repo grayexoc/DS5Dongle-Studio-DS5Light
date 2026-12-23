@@ -30,6 +30,13 @@ class PresenceTests(unittest.TestCase):
         self.now+=1
         if progress:self.engine.last_block_time=self.now
         self.monitor.tick(self.engine,b'old',**kw)
+    def test_prolonged_absence_keeps_retry_bounded(self):
+        self.tick()
+        self.monitor.misses=1025
+        self.monitor.active=True
+        self.tick()
+        self.assertEqual(self.monitor.next_check,self.now+12)
+        self.assertEqual(self.calls,1)
     def test_healthy_and_silent_never_poll_even_after_30_seconds(self):
         for _ in range(120):self.tick()
         self.assertEqual(self.calls,0);self.assertFalse(self.monitor.disconnected)

@@ -419,10 +419,33 @@ class Engine:
             output_limited_samples=(self._studio_output.level.limited_samples if self._studio_output is not None
                                     else self.output_processor.level.limited_samples))
 
+    def _disabled_output(self):
+        if self.binding is None:
+            return False
+        try:
+            identity = self.binding.snapshot()
+            if not identity.hid_path or not (identity.usb_parent_id or identity.container_id):
+                return False
+            key = (identity.hid_path, identity.usb_parent_id, identity.container_id, identity.endpoint_id)
+            if getattr(self, '_checked_output', None) != key:
+                self._checked_output = key
+                self._output_disabled = False
+                from windows_audio import snapshot
+                from device_diagnostics import audio_recovery_candidates
+                inventory = snapshot(False, include_inactive=True)
+                if inventory['complete']:
+                    outcome, _ = audio_recovery_candidates(identity, [], inventory)
+                    self._output_disabled = outcome == 'disabled'
+            return self._output_disabled
+        except Exception:
+            return False
+
     def _output_issue(self,rows):
         from output_debug import record
         record('output_identification_failed', rows, self.binding, self.output_name)
         issue=self.binding.output_issue(rows) if self.binding is not None else 'missing'
+        if issue in ('missing', 'identity') and self._disabled_output():
+            return _ui_tr('Pico 오디오 출력이 비활성화되어 있습니다. Windows 소리 설정에서 활성화한 뒤 다시 시도하세요.')
         return {'missing':_ui_tr('4채널 오디오 출력 없음 · 듀얼센스 연결과 Windows 출력 장치를 확인하세요'),
                 'stereo':_ui_tr('듀얼센스 출력이 2채널입니다. Windows 소리 설정에서 4채널로 구성하세요.'),
                 'ambiguous':_ui_tr('오디오 출력 이름 중복 · 장치 이름을 구분한 뒤 다시 선택하세요'),
@@ -528,6 +551,8 @@ class Engine:
                     engine.capture_signal=None
 
                 if not engine.mix_supported:ch=0
+                elif ch in (6,8) and engine.requested_channels==0:
+                    return self.channel_mixer.process(data,ch,self.kwargs['rate'],True,True,'hard',center=True)
 
                 return self.channel_mixer.process(data,ch,self.kwargs['rate'],controls.rear,controls.lfe,controls.limiter,center=controls.center)
 
@@ -764,6 +789,7 @@ class Engine:
 
                         engine.binding.bind_output(self.selected_output);engine.output_id=engine.binding.snapshot().endpoint_id
 
+                    engine._checked_output=None
                     engine.output_wait_reason=''; engine.phase='running'; engine.reconnecting=False; engine.output_name=self.output_name
 
                     engine.latencies['output_s']=s.get_output_latency()

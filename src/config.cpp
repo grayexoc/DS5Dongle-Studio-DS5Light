@@ -616,7 +616,7 @@ static bool config_save_impl(uint32_t timeout_ms) {
 
 static bool save_device_policy(uint32_t bit, bool enabled, bool &policy) {
     if (enabled == policy) return true;
-    if (audio_processing_active()) return false;
+    const bool audio_active = audio_processing_active();
 
     uint32_t offset;
     const auto *stored = config_journal_latest(offset);
@@ -629,7 +629,9 @@ static bool save_device_policy(uint32_t bit, bool enabled, bool &policy) {
     const auto *body = stored ? reinterpret_cast<const uint8_t *>(stored) + sizeof(*stored)
                               : reinterpret_cast<const uint8_t *>(&boot_config_body);
     const uint16_t bytes = stored ? stored->body_bytes : sizeof(boot_config_body);
-    if (!config_journal_write(body, bytes, identity, 10)) return false;
+    const bool saved = config_journal_write(body, bytes, identity, 10);
+    if (audio_active) audio_restart_after_policy_save();
+    if (!saved) return false;
     policy = enabled;
     return true;
 }

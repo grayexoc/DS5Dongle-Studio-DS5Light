@@ -181,6 +181,8 @@ class ShiftUITests(unittest.TestCase):
         ui.doc.macros,mask=set_shift_key(ui.doc.macros,0xffffffff,19)
         row=shift_key(ui.doc.macros);ui.doc.values['macro_disable']=mask|(1<<row[0])
         ui.open_shift_picker();self.assertFalse(ui.shift_enabled.get())
+        ui.shift_choice.choose(ui.shift_choice.values.index(NAMES[20]))
+        self.assertFalse(ui.shift_enabled.get())
         with patch.object(ui,'save_macro_edits') as save:
             ui.commit_shift_key();self.assertTrue(ui.doc.values['macro_disable']&(1<<row[0]));save.assert_called_once()
             ui.open_shift_picker();ui.shift_selection.set('없음');ui.commit_shift_key()

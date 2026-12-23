@@ -50,11 +50,7 @@ static inline bool macro_any_enabled(uint32_t disable_mask) {
 // NOTE enable_wake still needs its own re-enumeration test elsewhere: beyond
 // this interface it also sets bcdUSB 2.1, the BOS descriptor and the
 // REMOTE_WAKEUP attribute bit.
-// Is the gyro-to-mouse HID interface present?
-// Does any macro ENABLED by this mask carry a mouse output? Reads the COMMITTED
-// table, not whatever the portal is editing, so the interface appears when a
-// mouse macro is actually saved to the device rather than while one is being
-// typed - editing must not re-enumerate the controller under the user.
+// Mouse routing follows the working table. Keyboard routing uses committed entries.
 bool macro_any_mouse_output(uint32_t disable_mask);
 bool macro_any_keyboard_output(uint32_t disable_mask);
 

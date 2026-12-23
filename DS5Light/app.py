@@ -35,7 +35,7 @@ from dataclasses import asdict, replace
 
 from audio import Engine, InstanceLock, devices
 
-from core import (Controls, HAPTIC_GAIN_MIN, HAPTIC_GAIN_MAX, MIX_FILTER_RECOMMENDED,
+from core import (Controls, HAPTIC_GAIN_MAX, MIX_FILTER_RECOMMENDED,
                   REPLACE_FILTER_RECOMMENDED, load_signal_filters)
 from channel_policy import candidates as capture_candidates
 from app_version import APP_VERSION
@@ -735,7 +735,7 @@ class App:
             except (TypeError,ValueError): pass
 
         gain_notice=self._legacy_gain_notice(self.controls.gain)
-        self.controls=replace(self.controls,mode='normal',gain=min(HAPTIC_GAIN_MAX,max(self.controls.gain,HAPTIC_GAIN_MIN)))
+        self.controls=replace(self.controls,mode='normal',gain=self._slider_gain(self.controls.gain))
 
         saved_width=max(860,min(10000,int(prefs.get('window_width',px(root,860)))))
 
@@ -1008,7 +1008,7 @@ class App:
         channel_row=ttk.Frame(left);channel_row.pack(fill='x')
         self.section_title(channel_row,_ui_tr('채널 구성')).pack(side='left')
         self.filter_help_icon(channel_row,_ui_tr(
-            '수동 5.1·7.1은 센터·서라운드·LFE를 자동으로 켜고 합산 초과분을 자릅니다. 자동에서 채널 배치를 확인할 수 없으면 첫 스테레오 쌍을 사용합니다.')).pack(side='left',padx=(4,SPACE))
+            '5.1·7.1은 센터·서라운드·LFE를 합산하고 초과분을 자릅니다. 채널 배치를 확인할 수 없으면 앞 두 채널만 사용합니다.')).pack(side='left',padx=(4,SPACE))
         self.channel_choice=ttk.Combobox(channel_row,values=list(CHANNELS),
                                         textvariable=self.channel,state='readonly',width=15)
         self.channel_choice.pack(side='right',fill='x',expand=True)
@@ -1881,6 +1881,10 @@ class App:
 
             self.binding_text.set(_ui_tr('저장 시 연결') if self.auto_apply_game.get() else _ui_tr('저장 시 연결 해제') if bound is not None else _ui_tr('연결된 프리셋 없음'))
 
+    def _game_identity(self,pid,exe):
+        started=next((row.get('started') for row in self._process_snapshot if row['pid']==pid),None)
+        return pid,exe.casefold(),started
+
     def _sync_game_preset(self):
 
         if self.engine or self._applying_preset: return
@@ -1891,7 +1895,7 @@ class App:
 
             self.auto_apply_game.set(False); self._preset_selection=None; self._update_binding_display(); return
 
-        identity=(pid,exe.casefold())
+        identity=self._game_identity(pid,exe)
 
         if self._preset_selection==identity: return
 
@@ -2412,12 +2416,16 @@ class App:
         self._apply_slot(self.slot.current())
 
     @staticmethod
-    def _legacy_gain_notice(gain):
-        if gain>=HAPTIC_GAIN_MIN:return ''
+    def _slider_gain(gain):
+        return max(1,min(int(HAPTIC_GAIN_MAX),int(gain+.5)))
+
+    @classmethod
+    def _legacy_gain_notice(cls,gain):
+        actual=cls._slider_gain(gain)
+        if gain==actual:return ''
         if LANGUAGE=='ko':
-            return f'저장된 오디오햅틱 세기 {gain:g}x를 지원 최솟값 {HAPTIC_GAIN_MIN:g}x로 조정했습니다.'
-        return _ui_tr('저장된 오디오햅틱 세기 {0}%를 지원 최솟값 {1}%로 적용했습니다.').format(
-            f'{gain*100:g}',f'{HAPTIC_GAIN_MIN*100:g}')
+            return f'저장된 오디오햅틱 세기를 {gain:g}x에서 {actual}x로 조정했습니다.'
+        return f'Audio haptics strength adjusted from {gain:g}x to {actual}x.'
 
     def _apply_slot(self,index,automatic=False):
 
@@ -2445,7 +2453,7 @@ class App:
 
             self.follow_studio_filter_defaults=False
             self.mode.set('normal'); self.filter_on.set(not c.bypass); self.strength.set(c.strength*100)
-            self.gain.set(min(HAPTIC_GAIN_MAX,max(c.gain,HAPTIC_GAIN_MIN))*100); self.impact.set(c.impact*100)
+            self.gain.set(self._slider_gain(c.gain)*100); self.impact.set(c.impact*100)
 
             self.bg.set(c.background); self.transient.set(c.transient); self.rear.set(c.rear); self.lfe.set(c.lfe); self.center.set(c.center)
 
@@ -2457,7 +2465,7 @@ class App:
 
             self.auto_apply_game.set(self.store.bound_slot(exe)==index)
 
-            self._preset_selection=(self.game_map.get(self.game.get()),exe.casefold()) if exe else None
+            self._preset_selection=self._game_identity(self.game_map.get(self.game.get()),exe) if exe else None
 
             self.update_controls(); self._update_binding_display()
 

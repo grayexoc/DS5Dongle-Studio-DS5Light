@@ -85,7 +85,9 @@ class PresetStore:
         value = validate(value)
         slots = list(self.slots)
         slots[index] = json.loads(json.dumps(value, allow_nan=False))
-        bindings=dict(self.bindings)
+        # A slot now belongs to its saved game. Preserve unrelated slot bindings.
+        owner=value['game_exe'].casefold() if value['scope']=='process' else ''
+        bindings={key:slot for key,slot in self.bindings.items() if slot!=index or key==owner}
         if bind_game is not None:
             if not isinstance(bind_game,str) or not bind_game or len(bind_game)>512 or type(auto_apply) is not bool:
                 raise ValueError(_ui_tr('게임 자동 연결 형식 오류'))

@@ -7,6 +7,7 @@
 #include <cmath>
 #include "bsp/board_api.h"
 #include "bt.h"
+#include "link_health.h"
 #include "button_functions.h"
 #include "utils.h"
 #include "resample.h"
@@ -434,8 +435,15 @@ static float g_sm_rem_x = 0.0f, g_sm_rem_y = 0.0f;
 static uint32_t g_sm_last_ms = 0;
 constexpr float STICK_MOUSE_SENS_DEFAULT = 600.0f;   // counts/second at full tilt
 
-void gyro_mouse_reset() { g_gm_acc_x = 0; g_gm_acc_y = 0; g_gm_pend_x = 0; g_gm_pend_y = 0;
-                          g_sm_rem_x = 0.0f; g_sm_rem_y = 0.0f; g_sm_last_ms = 0; }
+static uint64_t gyro_previous_us = 0;
+static int64_t g_nat_acc_x = 0, g_nat_acc_y = 0;
+
+void gyro_mouse_reset() {
+    gyro_previous_us = 0;
+    g_nat_acc_x = g_nat_acc_y = 0;
+    g_gm_acc_x = 0; g_gm_acc_y = 0; g_gm_pend_x = 0; g_gm_pend_y = 0;
+    g_sm_rem_x = 0.0f; g_sm_rem_y = 0.0f; g_sm_last_ms = 0;
+}
 
 // A mouse is a DELTA device and the stick is an ABSOLUTE one, so they need
 // completely different scales. A stick deflection of dx is a steady turn RATE
@@ -493,7 +501,6 @@ static inline int32_t gyro_rate_mul(uint8_t polling_rate_mode) {
 // counts = raw * dt_us * (2000/32768) deg/s / 1e6 * (counts_360/360) * (x10/10) * (trim/100)
 //        = raw * dt_us * counts_360 * x10 * trim / (32768 * 1e6 * 360 * 10 * 100 / 2000)
 constexpr int64_t GYRO_NATURAL_DIV = 32768LL * 1000000LL * 360LL * 10LL * 100LL / 2000LL;
-static int64_t g_nat_acc_x = 0, g_nat_acc_y = 0;
 
 // Degrees rotated since the last diagnostics read, x10, so the constant above
 // can be CHECKED rather than trusted: rotate the controller through a known
@@ -531,41 +538,14 @@ static bool deliberate_gyro_motion(int32_t horiz, int32_t pitch, bool produced_o
 }
 
 static inline void __not_in_flash_func(gyro_emit_mouse)(int32_t horiz, int32_t pitch,
-                                                        const Config_body &cfg) {
-    // Feed the angle check in EVERY mode: you need to calibrate before switching
-    // to natural, not after.
-    // Diagnostic integrates over real time too, and also counts how many gyro
-    // samples arrive per second - if that is not what anyone expects, it is the
-    // answer to why an angle looked wrong.
-    {
-        static uint64_t d_last_us = 0;
-        const uint64_t now_us = time_us_64();
-        const uint64_t dt_us  = (d_last_us == 0) ? 0 : (now_us - d_last_us);
-        d_last_us = now_us;
-        if (dt_us > 0 && dt_us <= 100000) {
-            g_nat_raw_sum += (int64_t) (horiz < 0 ? -horiz : horiz) * (int64_t) dt_us;
-            g_nat_samples++;
-            g_nat_span_us += dt_us;
-        }
+                                                        const Config_body &cfg, uint64_t dt_us) {
+    if (dt_us && dt_us <= 100000) {
+        g_nat_raw_sum += (int64_t)(horiz < 0 ? -horiz : horiz) * (int64_t)dt_us;
+        g_nat_samples++;
+        g_nat_span_us += dt_us;
     }
     if (cfg.gyro_sens_mode == 1 && cfg.flick_counts_360 > 0) {
-        // INTEGRATE OVER REAL TIME. The gyro reports angular velocity, so
-        // turning it into an angle needs the interval each reading covers. That
-        // interval was assumed to be 1 ms scaled by the USB polling rate - but
-        // these samples arrive over BLUETOOTH, whose rate is set by the
-        // controller and its link, not by how often the host polls USB. The
-        // assumption made a measured 90-degree turn read 1.4x high and a
-        // 360-degree turn 2.3x LOW, which no scale error can do: a fast turn
-        // packs its rotation into fewer reports, a slow one into more, so the
-        // error moved with how fast the turn was. Using the actual elapsed
-        // microseconds removes the guess entirely.
-        static uint64_t s_last_us = 0;
-        const uint64_t now_us = time_us_64();
-        const uint64_t dt_us  = (s_last_us == 0) ? 0 : (now_us - s_last_us);
-        s_last_us = now_us;
-        // A gap this large means the stream stopped (disconnect, sleep); one
-        // sample cannot represent it, so drop it rather than lurch the view.
-        if (dt_us == 0 || dt_us > 100000) { return; }
+        if (!dt_us || dt_us > 100000) return;
         const int64_t c360 = cfg.flick_counts_360;
         // Scale trim, x100 (100 = the nominal +/-2000 deg/s rating). Measuring a
         // known rotation is the only way to confirm that rating on real
@@ -1114,6 +1094,11 @@ static inline void __not_in_flash_func(apply_gyro_stick)(uint8_t *d) {
     }
 
 
+    // Sample the BT clock before gates and dead zones, including stationary reports.
+    const bool gyro_mouse = cfg.gyro_output == 1 || cfg.gyro_output == 2;
+    const uint64_t now_us = gyro_mouse && cfg.gyro_mode ? time_us_64() : 0;
+    const uint64_t dt_us = now_us && gyro_previous_us ? now_us - gyro_previous_us : 0;
+    gyro_previous_us = now_us;
     if (cfg.gyro_mode == 0) return;
     if (macro_gyro_paused()) return;
     // Activation schemes (industry set: ADS-gated, always-on, touch-enable, ratchet):
@@ -1189,6 +1174,10 @@ static inline void __not_in_flash_func(apply_gyro_stick)(uint8_t *d) {
     if (horiz > -12 && horiz < 12) horiz = 0;
     if (pitch > -12 && pitch < 12) pitch = 0;
     if (horiz == 0 && pitch == 0) return;
+    if (gyro_mouse) {
+        gyro_emit_mouse(horiz, pitch, cfg, dt_us);
+        return;
+    }
     // Scale: sens 1-100, divisor 200 (v1.0.6: 10x more range after "100 felt too
     // low" on hardware — the old maximum now sits around slider value 10).
     const int32_t s  = cfg.gyro_sens;
@@ -1199,10 +1188,6 @@ static inline void __not_in_flash_func(apply_gyro_stick)(uint8_t *d) {
     int32_t dy = -pitch * sy / 200;   // tilt up -> aim up (flip via invert if wrong)
     if (cfg.gyro_invert & 1) dx = -dx;
     if (cfg.gyro_invert & 2) dy = -dy;
-    if (usb_mouse_iface_needed(cfg)) {
-        gyro_emit_mouse(horiz, pitch, cfg);   // stick already captured above
-        return;
-    }
     int32_t rx = (int32_t)d[2] + dx;
     int32_t ry = (int32_t)d[3] + dy;
     const uint8_t x = rx < 0 ? 0 : (rx > 255 ? 255 : rx);
@@ -1212,7 +1197,7 @@ static inline void __not_in_flash_func(apply_gyro_stick)(uint8_t *d) {
     d[3] = y;
 }
 
-static bool dock_disconnect_requested = false;
+static DockDetection dock_detection;
 
 void __not_in_flash_func(on_bt_data)(CHANNEL_TYPE channel, uint8_t *data, uint16_t len) {
     // printf("[Main] BT data callback: channel=%u len=%u\n", channel, len);
@@ -1227,11 +1212,10 @@ void __not_in_flash_func(on_bt_data)(CHANNEL_TYPE channel, uint8_t *data, uint16
         }
         if (len < 3 + sizeof(interrupt_in_data)) return;
         constexpr uint8_t kDockDetect = 1u << 6;
-        if (!(data[56] & kDockDetect) || !device_disconnect_on_dock()) {
-            dock_disconnect_requested = false;
-        } else if (!dock_disconnect_requested && bt_is_ready() && !bt_dock_disconnect_held()) {
-            dock_disconnect_requested = bt_disconnect();
-        }
+        const bool docked = (data[56] & kDockDetect) && device_disconnect_on_dock() &&
+                            bt_is_ready() && !bt_dock_disconnect_held();
+        if (dock_detection.update(docked, docked ? to_ms_since_boot(get_absolute_time()) : 0))
+            dock_detection.requested = bt_disconnect();
         set_headset(data[56] & 1);
 
         // Wake-on-PS must observe every BT input report regardless of polling
@@ -1367,6 +1351,10 @@ void tud_hid_set_report_cb(uint8_t itf, uint8_t report_id, hid_report_type_t rep
     (void) buffer;
     (void) bufsize;
 
+    if (itf == 0 && report_type == HID_REPORT_TYPE_FEATURE && report_id == 0x8f) {
+        usb_profile_event_renew(buffer, bufsize);
+        return;
+    }
     // Interrupt OUT includes the ID; SET_REPORT carries it separately.
     if ((report_id == 0 && buffer[0] == 0x02) ||
         (report_type == HID_REPORT_TYPE_OUTPUT && report_id == 0x02)) {
@@ -1608,6 +1596,20 @@ int main() {
         cyw43_arch_poll();
         tud_task();
         bt_usb_identity_task();
+        static uint32_t last_health_us = 0;
+        const uint32_t health_us = time_us_32();
+        if (health_us - last_health_us >= 100000) {
+            last_health_us = health_us;
+            const bool neutralized = bt_link_health_task(to_ms_since_boot(get_absolute_time()));
+#ifdef ENABLE_WAKE_HID
+            if (neutralized) {
+                macro_reset();
+                ps_shortcut_reset();
+            }
+#else
+            (void)neutralized;
+#endif
+        }
         wake_task();
         // Drives the ordered playback walk and the long-press threshold. Without
         // this the engine would assert the first key of a combo and never
@@ -1641,7 +1643,7 @@ int main() {
             cyw43_arch_poll();
             tud_task();
         }
-        usb_profile_event_task();
+        usb_profile_event_task(report_dirty);
         interrupt_loop();
 #if ENABLE_BATT_LED
         battery_led_tick();
@@ -1660,7 +1662,7 @@ int main() {
         config_task();
         manual_power_task();
         if (!bt_is_connected()) {
-            dock_disconnect_requested = false;
+            dock_detection = {};
             // Service connection setup promptly while retaining CPU idle waits.
             // Once connected, the audio/BT loop runs without this delay.
             sleep_ms(5);
