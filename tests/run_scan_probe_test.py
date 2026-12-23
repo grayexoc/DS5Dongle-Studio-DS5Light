@@ -74,25 +74,35 @@ int main(){
  response(0,0,7,0x48);assert(afh.phase==AfhAssessment::VerifiedOff);
  unsigned before=writes;afh.tick(50000);assert(before==writes);now=0;
  p.connect(0);finish(1);assert(!enables&&p.blocked==1);
- p.ready(0);scan_probe_task(1499,false);scan_probe_task(1500,true);
+ p.ready();
+ for(now=0;now<60000;now+=5){scan_probe_task(now,false);p.input(now*1000,now);}
+ assert(!sends&&!p.samples&&!p.monitoring&&p.blocked==1);
+ now=0;bt_scan_monitor(true);scan_probe_task(1499,false);scan_probe_task(1500,true);
  credit=false;scan_probe_task(1501,false);assert(!sends);
  credit=true;scan_probe_task(1600,false);assert(sends==1&&p.pending);
  response(0,0,6);assert(p.pending&&p.mode==255);
  now=1601;response(0);assert(!p.pending&&p.mode==0&&p.reads==1);
- for(int m=1;m<4;++m){now+=17000;scan_probe_task(now,false);response(m);assert(p.mode==m);}
+ for(int m=1;m<4;++m){now+=17000;bt_scan_monitor(true);scan_probe_task(now,false);response(m);assert(p.mode==m);}
  assert(p.enabled==3);
- now+=17000;scan_probe_task(now,false);response(5);assert(p.mode==255&&p.failures==1);
- now+=17000;scan_probe_task(now,false);response(0,12);assert(p.status==12&&p.mode==255);
- result=7;now+=17000;scan_probe_task(now,false);assert(!p.pending&&p.status==7);
- result=0;now+=17000;scan_probe_task(now,false);scan_probe_task(now+2000,false);
+ now+=17000;bt_scan_monitor(true);scan_probe_task(now,false);response(5);assert(p.mode==255&&p.failures==1);
+ now+=17000;bt_scan_monitor(true);scan_probe_task(now,false);response(0,12);assert(p.status==12&&p.mode==255);
+ result=7;now+=17000;bt_scan_monitor(true);scan_probe_task(now,false);assert(!p.pending&&p.status==7);
+ result=0;now+=17000;bt_scan_monitor(true);scan_probe_task(now,false);scan_probe_task(now+2000,false);
  assert(p.status==0xfe&&p.pending);response(0);assert(p.mode==255&&!p.pending);
- now+=17000;scan_probe_task(now,false);p.disconnect();connected=false;finish(1);assert(enables==2);
- connected=true;p.connect(now);p.ready(now);response(3);assert(!p.reads&&p.mode==255);
+ now+=17000;bt_scan_monitor(true);scan_probe_task(now,false);p.disconnect();connected=false;finish(1);assert(enables==2);
+ connected=true;p.connect(now);p.ready();bt_scan_monitor(true);response(3);assert(!p.reads&&p.mode==255);
  now+=1500;scan_probe_task(now,false);response(2);assert(p.reads==1&&p.mode==2);
- uint32_t us=0xfffffff0;p.input(us,0);p.input(us+=8000,8);p.input(us+=12000,20);p.input(us+=26000,46);
- scan_probe_task(now,true);p.input(us+10000000,10046);
+ uint32_t us=0xfffffff0;p.input(us,now);p.input(us+=8000,now+8);p.input(us+=12000,now+20);p.input(us+=26000,now+46);
+ scan_probe_task(now,true);p.input(us+10000000,now+10046);
  assert(p.max_us==26000&&p.gaps8==3&&p.gaps12==2&&p.gaps20==1);
  uint8_t bytes[54]{};bt_scan_snapshot(bytes);fwrite(bytes,1,54,stdout);
+ bt_scan_monitor(false);assert(!p.monitoring);
+ unsigned prior=sends;scan_probe_task(now+50000,false);assert(sends==prior);
+ now=0xfffffff0;bt_scan_monitor(true);assert(!p.samples&&!p.reads);
+ now+=1500;scan_probe_task(now,false);assert(p.pending);
+ now+=30000;scan_probe_task(now,false);assert(!p.monitoring);
+ bt_scan_monitor(true);response(3);assert(!p.pending&&!p.reads);
+ p.disconnect();bt_scan_monitor(true);assert(!p.monitoring);
 }
 '''
 with tempfile.TemporaryDirectory() as folder:
@@ -108,6 +118,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert decode(frame[:61]+bytes([0xa6,0]))['afh_assessment_enabled'] is True
     assert decode(frame[:61]+bytes([0xa7,0xfe]))['afh_assessment_enabled'] is None
     assert 'afh_phase' not in decode(frame[:61]+bytes(2))
+    assert data['monitoring']
     assert data['page_scan'] and not data['inquiry_scan'] and data['max_gap_us'] == 26000
     assert data['gaps_ge_20ms'] == 1 and data['bt_reports'] == 5 and data['session'] == 2
     assert decode(frame[:10]+bytes([0xfe])+frame[11:])['last_scan_enable'] is None

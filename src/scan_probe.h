@@ -11,6 +11,28 @@ struct ScanProbe {
     uint8_t mode = 0xff, status = 0xff;
     bool pending = false, discard = false, active = false, have_sample = false;
 
+    bool monitoring = false;
+    uint32_t renewed_ms = 0;
+
+    void stop() {
+        monitoring = have_sample = false;
+        discard = pending;
+    }
+    bool running(uint32_t now) {
+        if (monitoring && now - renewed_ms >= 30000) stop();
+        return monitoring;
+    }
+    void renew(uint32_t now) {
+        if (!active) return;
+        if (!running(now)) {
+            monitoring = true;
+            mode = status = 0xff;
+            reads = failures = enabled = read_ms = 0;
+            samples = max_us = gaps8 = gaps12 = gaps20 = last_gap_ms = 0;
+            next_ms = now + 1500;
+        }
+        renewed_ms = now;
+    }
     void connect(uint32_t now) {
         const bool outstanding = pending;
         const uint32_t id = session + 1;
@@ -19,13 +41,12 @@ struct ScanProbe {
         pending = discard = outstanding;
         sent_ms = now;
     }
-    void ready(uint32_t now) {
+    void ready() {
         active = true;
-        next_ms = now + 1500;
     }
     void disconnect() {
-        active = have_sample = false;
-        discard = pending;
+        active = false;
+        stop();
         mode = status = 0xff;
     }
     bool allow_restore(bool connected) {
@@ -52,7 +73,7 @@ struct ScanProbe {
     void complete(uint32_t now, uint8_t result, uint8_t value) {
         if (!pending) return;
         pending = false;
-        if (discard || !active) return;
+        if (!running(now) || discard) return;
         read_ms = now;
         status = result ? result : uint8_t(value > 3 ? 0xfd : 0);
         mode = status ? 0xff : value;
@@ -63,7 +84,7 @@ struct ScanProbe {
         }
     }
     void input(uint32_t us, uint32_t ms) {
-        if (!active) return;
+        if (!running(ms)) return;
         if (have_sample) {
             const uint32_t gap = us - last_us;
             if (gap > max_us) max_us = gap;
@@ -81,7 +102,7 @@ struct ScanProbe {
     void snapshot(uint8_t *out) const {
         out[0] = mode;
         out[1] = status;
-        out[2] = uint8_t(active) | (uint8_t(pending) << 1);
+        out[2] = uint8_t(active) | (uint8_t(pending) << 1) | 4 | (uint8_t(monitoring) << 3);
         out[3] = 1;
         const uint32_t values[] = {session, reads, failures, enabled, blocked, read_ms,
                                    samples, max_us, gaps8, gaps12, gaps20, last_gap_ms};

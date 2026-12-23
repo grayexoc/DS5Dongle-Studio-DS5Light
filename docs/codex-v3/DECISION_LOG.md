@@ -109,3 +109,7 @@ Completed the requested current-source release preparation and bilingual preset/
 Keep AFH channel assessment disabled with HCI readback. Arm the 3 s suspend disconnect only for the current link. Clear it on link changes. Identify DS and Edge by USB Device ID in extended inquiry data when available. Preserve the existing fallback and avoid an additional SDP transaction on the connection path. Check inactive Windows endpoints once per failed binding, without changing Windows settings.
 
 Use the 16:15 stereo speaker converter and exchange producer/encoder buffer indices. Keep WDL for haptics because immediate 16:1 selection shifts delivery across short reads. Keep full 0x36 reports because the combined state and haptic data need 142 bytes before the four checksum bytes, and the native compact report would bypass audio queue policy.
+
+### Studio v60 firmware refresh — optional Bluetooth diagnostics
+
+The default path keeps scan suppression, AFH assessment disable/readback and link recovery. Diagnostic 0x1e page 9 reads status. Page 10 starts or renews a 30-second window and page 11 stops it. Run `python tools/read_scan_probe.py --seconds 60` to collect input gaps and HCI scan state. The tool renews every five seconds and requests a stop on exit. Disconnect ends the window. A status read alone leaves monitoring off.

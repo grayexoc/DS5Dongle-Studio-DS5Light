@@ -143,13 +143,20 @@ struct AfhAssessment {
 static AfhAssessment afh;
 static const hci_cmd_t read_scan_enable = {ScanProbe::opcode, ""};
 
+void bt_scan_monitor(bool enable) {
+    if (enable) scan_probe.renew(to_ms_since_boot(get_absolute_time()));
+    else scan_probe.stop();
+}
+
 void bt_scan_snapshot(uint8_t *out) {
+    scan_probe.running(to_ms_since_boot(get_absolute_time()));
     scan_probe.snapshot(out);
     out[52] = 0xa0 | uint8_t(afh.phase);
     out[53] = afh.status;
 }
 
 static void scan_probe_task(uint32_t now, bool suspended) {
+    if (!scan_probe.running(now)) return;
     if (suspended) {
         scan_probe.have_sample = false;
         return;
@@ -1353,7 +1360,7 @@ static void finish_hid_setup() {
 
     gap_connectable_control(false);
     gap_discoverable_control(false);
-    scan_probe.ready(to_ms_since_boot(inactive_time));
+    scan_probe.ready();
     init_feature();
 }
 
@@ -1370,7 +1377,7 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
                 const auto now = get_absolute_time();
                 const uint32_t ms = to_ms_since_boot(now);
                 health.input(ms);
-                scan_probe.input(uint32_t(to_us_since_boot(now)), ms);
+                if (scan_probe.monitoring) scan_probe.input(uint32_t(to_us_since_boot(now)), ms);
             }
             bt_data_callback(INTERRUPT, packet, size);
             if (size < 66 || packet[1] != 0x31 || (packet[2] & 3) != 1) return;

@@ -501,3 +501,7 @@ Existing AFH test firmware reported verified_off over 60 s with 43,082 more inpu
 ### DS5Light v1.2.9 / Studio v60 release checks
 
 Built the Windows x64 package and Pico 2 W Release firmware. App discovery ran 952 tests with 943 passes and 9 skips. Separate language runs passed 70 Korean and 17 English tests, including all eight English-only skips. The remaining diagnostic window test passed after the window was mapped. Twelve firmware host runners completed, including the compact report capacity experiment. Verified 83 packaged Python modules, 144 native binary hashes, ZIP CRC, isolated Korean and English startup, and UF2 block structure and version. No v60 device flash or physical audio test was performed.
+
+### Studio v60 firmware refresh — diagnostic checks
+
+A 60-second host simulation with 12,000 input reports produced zero detailed samples and zero HCI scan reads by default. Timed monitoring, expiry across clock wrap, delayed responses, AFH readback, scan protection, input recovery, HID dispatch and the diagnostic tool lifecycle passed host checks. Built Pico 2 W v60 and verified RP2350 ARM Secure metadata. Physical verification of this refresh is pending.

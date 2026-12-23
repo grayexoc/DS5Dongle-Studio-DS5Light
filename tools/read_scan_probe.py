@@ -18,7 +18,7 @@ FIELDS = ('session', 'reads', 'failures', 'enabled_reads', 'blocked_restores',
 
 
 def decode(reply):
-    if len(reply) != 63 or reply[:5] != bytes((0x66, 0x1e, 0, 1, 9)) or reply[12] != 1:
+    if len(reply) != 63 or reply[:4] != bytes((0x66, 0x1e, 0, 1)) or reply[4] not in (9, 10, 11) or reply[12] != 1:
         raise ValueError('Unsupported scan probe')
     mode, status, flags = reply[9:12]
     values = dict(zip(FIELDS, struct.unpack_from('<12I', reply, 13)))
@@ -27,6 +27,8 @@ def decode(reply):
                   last_scan_enable=mode if valid else None,
                   inquiry_scan=bool(mode & 1) if valid else None,
                   page_scan=bool(mode & 2) if valid else None)
+    if flags & 4:
+        values['monitoring'] = bool(flags & 8)
     if reply[61] & 0xf0 == 0xa0:
         phase = reply[61] & 0x0f
         names = ('idle', 'write', 'writing', 'read', 'reading', 'verified_off', 'still_on', 'failed')
@@ -40,7 +42,8 @@ def decode(reply):
 def main():
     import hid
     parser = argparse.ArgumentParser()
-    parser.add_argument('--seconds', type=int, default=0)
+    parser.add_argument('--seconds', type=int, default=0,
+                        help='Enable temporary diagnostics for this duration. Zero reads status only.')
     args = parser.parse_args()
     if not 0 <= args.seconds <= 3600:
         parser.error('Use 0 to 3600 seconds')
@@ -67,13 +70,22 @@ def main():
             device.open_path(row['path'])
             client = SettingsClient(device)
             start = time.monotonic()
-            while True:
-                data = decode(tagged_command(client, 0x1e, 9))
-                elapsed = time.monotonic() - start
-                print(json.dumps(dict(seconds=round(elapsed, 3), **data)), flush=True)
-                if elapsed >= args.seconds:
-                    break
-                time.sleep(min(5, args.seconds - elapsed))
+            data = decode(tagged_command(client, 0x1e, 9))
+            temporary = args.seconds > 0 and 'monitoring' in data
+            try:
+                while True:
+                    if temporary:
+                        data = decode(tagged_command(client, 0x1e, 10))
+                    elapsed = time.monotonic() - start
+                    print(json.dumps(dict(seconds=round(elapsed, 3), **data)), flush=True)
+                    if elapsed >= args.seconds:
+                        break
+                    time.sleep(min(5, args.seconds - elapsed))
+                    if not temporary:
+                        data = decode(tagged_command(client, 0x1e, 9))
+            finally:
+                if temporary:
+                    tagged_command(client, 0x1e, 11)
         finally:
             device.close()
 

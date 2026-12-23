@@ -28,6 +28,7 @@ start_test = state_source[state_start:state_source.index('\n}', state_start) + 2
 code = r'''
 #include "scan_probe.h"
 ScanProbe probe;
+void bt_scan_monitor(bool enable){if(enable)probe.renew(0);else probe.stop();}
 void bt_scan_snapshot(uint8_t *out){probe.snapshot(out);}
 #include <cassert>
 #include <cstdint>
@@ -133,9 +134,13 @@ int main(){
  payload[0]=4;command(0x1e,payload,5);assert(pico_settings_reply[2]==1);
  payload[0]=6;command(0x1e,payload,5);assert(pico_settings_reply[2]==0&&pico_settings_reply[28]==32);
  payload[0]=8;command(0x1e,payload,5);assert(pico_settings_reply[2]==1);
- payload[0]=9;probe.connect(0);probe.ready(0);probe.start(1500);probe.complete(1501,0,3);
+ payload[0]=9;probe.connect(0);probe.ready();
+ command(0x1e,payload,5);assert(!probe.monitoring&&pico_settings_reply[11]==5);
+ payload[0]=10;command(0x1e,payload,5);assert(probe.monitoring);
+ payload[0]=9;probe.start(1500);probe.complete(1501,0,3);
  command(0x1e,payload,5);r=pico_settings_reply;
- assert(r[2]==0&&r[4]==9&&r[9]==3&&r[10]==0&&r[11]==1&&r[12]==1&&r[13]==1&&r[25]==1&&r[62]==0);
+ assert(r[2]==0&&r[4]==9&&r[9]==3&&r[10]==0&&r[11]==13&&r[12]==1&&r[13]==1&&r[25]==1&&r[62]==0);
+ payload[0]=11;command(0x1e,payload,5);assert(!probe.monitoring);
  payload[0]=0;mute[0]=1;auto_mode=2;command(0x1e,payload,5);assert((pico_settings_reply[9]&0xe0)==0xe0);
  mute[0]=0;auto_mode=0;
  for(unsigned kind=1;kind<=15;++kind){

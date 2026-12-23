@@ -1113,7 +1113,7 @@ void pico_cmd_set(uint8_t cmd_id, uint8_t const *buffer, uint16_t bufsize) {
         }
 
         case 0x1e: {
-            // Read-only, tagged snapshots. Never reset counters or touch flash.
+            // Tagged snapshots and a volatile diagnostic lease.
             uint8_t reply[63]{0x66, 0x1e, 1, 1};
             if (bufsize >= 5) {
                 reply[4] = buffer[0];
@@ -1167,7 +1167,8 @@ void pico_cmd_set(uint8_t cmd_id, uint8_t const *buffer, uint16_t bufsize) {
                     reply[2] = 0; macro_snapshot(reply + 9);
                 } else if (buffer[0] == 7) {
                     reply[2] = 0; bt_control_snapshot(reply + 9);
-                } else if (buffer[0] == 9) {
+                } else if (buffer[0] >= 9 && buffer[0] <= 11) {
+                    if (buffer[0] != 9) bt_scan_monitor(buffer[0] == 10);
                     reply[2] = 0; bt_scan_snapshot(reply + 9);
                 }
             }

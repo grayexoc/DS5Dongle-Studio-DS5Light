@@ -28,6 +28,7 @@ void bt_hold_dock_disconnect();
 bool bt_dock_disconnect_held();
 bool bt_is_connected();
 bool bt_is_ready();
+void bt_scan_monitor(bool enable);
 void bt_scan_snapshot(uint8_t *out);
 bool bt_edge_connected();
 bool bt_usb_features_pending();
