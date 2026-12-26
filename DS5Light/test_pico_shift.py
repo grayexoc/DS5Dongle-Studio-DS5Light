@@ -85,7 +85,9 @@ class ShiftUITests(unittest.TestCase):
         ui=self.prepare();ui.entry_attempts={'fields','macros'}
         ui.entry_queries_enabled=True
         with patch.object(ui,'schedule_entry'),patch.object(self.ui,'refresh_devices'):
-            ui.results.put(('read',fresh(),None));ui.poll()
+            snapshot=fresh()
+            snapshot['values']['macro_disable']=0xfffffffe
+            ui.results.put(('read',snapshot,None));ui.poll()
         self.assertNotIn('macros',ui.entry_attempts)
         with patch.object(ui,'task') as task:
             ui.entry_step(ui.entry_generation)
@@ -180,6 +182,9 @@ class ShiftUITests(unittest.TestCase):
         ui=self.prepare()
         ui.doc.macros,mask=set_shift_key(ui.doc.macros,0xffffffff,19)
         row=shift_key(ui.doc.macros);ui.doc.values['macro_disable']=mask|(1<<row[0])
+        ui.render_fields()
+        self.assertEqual(ui.shift_key_label.cget('text'),'비활성')
+        self.assertEqual(ui.shift_key_label.cget('foreground'),'#aaa393')
         ui.open_shift_picker();self.assertFalse(ui.shift_enabled.get())
         ui.shift_choice.choose(ui.shift_choice.values.index(NAMES[20]))
         self.assertFalse(ui.shift_enabled.get())

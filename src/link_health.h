@@ -30,7 +30,7 @@ struct LinkHealth {
             stale = true;
             return Neutral;
         }
-        if (gap >= 8000 && now - last_progress >= 8000 &&
+        if (gap >= 8000 && (now - last_progress >= 8000 || gap >= 12000) &&
             (!retrying || now - last_retry >= 5000)) {
             retrying = true;
             last_retry = now;

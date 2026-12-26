@@ -131,6 +131,12 @@ static uint8_t prev_b8 = 0x00;
 static uint8_t prev_b9 = 0x00;
 // Debounced controller power-off: time of the pending suspend (0 = none pending).
 static volatile uint64_t suspend_at_us = 0;
+static uint64_t link_started_us = 0;
+
+static constexpr uint64_t suspend_timeout_us(uint64_t connected, uint64_t suspended) {
+    return suspended >= connected && suspended - connected < 5000000u
+        ? 7000000u : WAKE_POWEROFF_DEBOUNCE_US;
+}
 // During a deliberate USB reconnect, ignore the suspend it triggers until this time.
 static volatile uint64_t reconnect_until_us = 0;
 
@@ -234,6 +240,7 @@ extern "C" void tud_suspend_cb(bool remote_wakeup_en) {
 }
 
 void wake_on_bt_connect(void) {
+    link_started_us = time_us_64();
     suspend_at_us = 0;  // A previous link cannot own this connection.
     bt_link_up = true;                     // track regardless of the wake setting
     if (!get_config().enable_wake) return;
@@ -393,7 +400,7 @@ void wake_task(void) {
     // battery-save, not part of the wake-UP path. A transient hub suspend will already have
     // been cancelled by tud_resume_cb / tud_mount_cb before this fires.
     if (suspend_at_us != 0 && bt_link_up && host_suspended && now >= suspend_at_us &&
-        now - suspend_at_us >= WAKE_POWEROFF_DEBOUNCE_US) {
+        now - suspend_at_us >= suspend_timeout_us(link_started_us, suspend_at_us)) {
         // Drop the LINK rather than asking the controller to power itself off.
         // bt_power_off_controller() queues a feature report that the DualSense has
         // to receive and obey; if it is not delivered, or is ignored, the

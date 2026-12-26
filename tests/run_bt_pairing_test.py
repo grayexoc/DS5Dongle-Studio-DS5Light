@@ -42,6 +42,7 @@ int bd_addr_cmp(const bd_addr_t a,const bd_addr_t b){return memcmp(a,b,6);}
 bd_addr_t current_device_addr{1};
 uint16_t acl_handle=0,hid_control_cid=0,hid_interrupt_cid=0;
 bool link_encrypted, hid_control_open, hid_interrupt_open, hid_channels_failed;
+struct {void clear(){}} pairing_backup;
 bool new_pair, device_found, bt_inquiring;
 int requests, accepts, declines, disconnects, completed, searches, failure, scan_error;
 bool bt_is_connected(){return acl_handle!=0;}
@@ -120,7 +121,7 @@ int main(){
     puts("PASS peer follow-up and both channels preceding encryption");
     begin(false);
     event(3,{7});event(2,{7,17,41});event(1,{7,17,41});
-    assert(interrupt_grace_timer.active&&interrupt_grace_timer.ms==750);
+    assert(interrupt_grace_timer.active&&interrupt_grace_timer.ms==1500);
     fire(interrupt_grace_timer);assert(requests==1);
     event(1,{7,19,119});assert(completed==1);
     uint8_t eir[30]={};

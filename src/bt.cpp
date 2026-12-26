@@ -13,6 +13,8 @@
 #include "btstack_event.h"
 #include "btstack_run_loop.h"
 #include "link_health.h"
+#include "zero_gate.h"
+#include "link_options.h"
 #include "scan_probe.h"
 #include "btstack_tlv.h"
 #include "gap.h"
@@ -56,6 +58,36 @@ static void l2cap_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t 
 static btstack_packet_callback_registration_t hci_event_callback_registration, l2cap_event_callback_registration;
 static bd_addr_t current_device_addr;
 static bool device_found = false;
+struct PairingBackup {
+    bd_addr_t address{};
+    link_key_t saved{};
+    link_key_type_t type{};
+    bool valid = false;
+
+    void begin(bd_addr_t peer) {
+        bd_addr_copy(address, peer);
+        valid = gap_get_link_key_for_bd_addr(peer, saved, &type);
+    }
+    void clear() {
+        valid = false;
+        memset(saved, 0, sizeof(saved));
+    }
+    void rollback() {
+        if (!valid) return;
+        link_key_t current{};
+        link_key_type_t current_type{};
+        if (!gap_get_link_key_for_bd_addr(address, current, &current_type) ||
+            current_type != type || memcmp(current, saved, sizeof(saved)) != 0)
+            gap_store_link_key_for_bd_addr(address, saved, type);
+        clear();
+    }
+};
+static PairingBackup pairing_backup;
+
+void bt_rollback_pending_pairing() {
+    pairing_backup.rollback();
+}
+
 static bool new_pair = false; // Outgoing ACL initiated by discovery.
 bool bt_inquiring = false;
 
@@ -168,6 +200,24 @@ static void scan_probe_task(uint32_t now, bool suspended) {
 }
 static int8_t bt_rssi = 0;
 static bool bt_rssi_valid = false;
+
+static LinkOptions link_options;
+
+static void link_options_task(uint32_t now) {
+    auto &opt = link_options;
+    if (!opt.active()) return;
+    if (acl_handle != opt.handle) { opt.disconnect(); return; }
+    const auto step = opt.next(now, hci_can_send_command_packet_now());
+    if (!opt.active()) printf("[HCI] Link options timed out\n");
+    if (step == LinkOptions::Idle) return;
+    const uint32_t us = opt.latency;
+    const uint8_t rc = step == LinkOptions::Flush
+        ? hci_send_cmd(&hci_write_automatic_flush_timeout, opt.handle, opt.flush)
+        : hci_send_cmd(&hci_qos_setup, opt.handle, 0, 2, 8000u, 8000u, us, us);
+    opt.submitted(step, rc);
+    if (rc) printf("[HCI] Link option %u send failed 0x%02X\n", unsigned(step), rc);
+}
+
 unordered_map<uint8_t, vector<uint8_t> > feature_data;
 queue_t send_fifo;
 static bool link_encrypted = false;
@@ -215,6 +265,9 @@ struct AudioTransportStats {
     uint32_t duplicate_controls = 0, merged_lights = 0, control_drops = 0;
     uint32_t reserved_sent = 0, reserved_replaced = 0, starvation_recoveries = 0;
     uint8_t peak_controls = 0;
+#ifdef DS5_AUDIO_PACKET_DIAGNOSTICS
+    uint32_t sent_142 = 0, sent_398 = 0;
+#endif
 };
 AudioTransportStats g_audio_transport_stats;
 void bt_diagnostic_snapshot(uint8_t *data) {
@@ -282,6 +335,11 @@ void bt_control_snapshot(uint8_t *data) {
     data[42] = reserved_valid;
     data[43] = s.peak_controls;
     data[44] = pending_send_valid ? pending_send.data[1] : 0;
+#ifdef DS5_AUDIO_PACKET_DIAGNOSTICS
+    data[45] = 0xa1;
+    memcpy(data + 46, &s.sent_142, 4);
+    memcpy(data + 50, &s.sent_398, 4);
+#endif
 }
 
 static bool replaceable_lights(const send_element &a, const send_element &b) {
@@ -479,7 +537,7 @@ static void advance_hid_setup() {
         btstack_run_loop_set_timer_handler(&interrupt_grace_timer, [](btstack_timer_source_t *) {
             open_missing_hid_channel();
         });
-        btstack_run_loop_set_timer(&interrupt_grace_timer, peer_opened_control || !new_pair ? 750 : 100);
+        btstack_run_loop_set_timer(&interrupt_grace_timer, peer_opened_control ? 1500 : (!new_pair ? 750 : 100));
         btstack_run_loop_add_timer(&interrupt_grace_timer);
     }
 }
@@ -514,6 +572,7 @@ bool bt_input_stale() {
 
 bool bt_link_health_task(uint32_t now) {
     afh.tick(now);
+    link_options_task(now);
     if (!bt_is_ready() || hid_setup_retiring || hid_channels_failed) return false;
     const bool suspended = tud_suspended() || wake_host_is_suspended();
     const auto action = health.check(now, suspended);
@@ -549,7 +608,11 @@ void bt_l2cap_init() {
     l2cap_init();
 }
 
+
+static uint32_t audio_crc_table[256];
+
 int bt_init() {
+    memcpy(audio_crc_table, crc32_lookup_table.data(), sizeof(audio_crc_table));
     queue_init(&send_fifo, sizeof(send_element), 10);
     queue_init(&control_fifo, sizeof(ControlSend), 8);
 
@@ -839,6 +902,7 @@ void bt_bootsel_hold_action() {
     if (hid_interrupt_cid != 0) {
         bt_disconnect();
     }
+    pairing_backup.clear();
     gap_delete_all_link_keys();
     bt_blacklist_persist();
     printf("[BT] All link keys deleted; %d MAC(s) blacklisted persistently\n",
@@ -953,6 +1017,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                 pairing_search_tick();
             } else {
                 afh = {};
+                link_options = {};
             }
             break;
         }
@@ -1022,6 +1087,10 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             if (size < 6 || packet[1] != 4) break;
             const uint8_t status = hci_event_command_status_get_status(packet);
             const uint16_t opcode = hci_event_command_status_get_command_opcode(packet);
+            if (opcode == HCI_OPCODE_HCI_QOS_SETUP)
+                link_options.status(LinkOptions::Qos, status);
+            if (opcode == HCI_OPCODE_HCI_WRITE_AUTOMATIC_FLUSH_TIMEOUT)
+                link_options.status(LinkOptions::Flush, status);
             if (status && (opcode == AfhAssessment::write_opcode || opcode == AfhAssessment::read_opcode))
                 afh.complete(opcode, status, 0xff, to_ms_since_boot(get_absolute_time()));
             printf("[HCI] CmdStatus %s(0x%04X) status=0x%02X\n", opcode_to_str(opcode), opcode, status);
@@ -1058,6 +1127,24 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                     printf("[HCI] RSSI complete failed status=0x%02X param_len=%u\n", status, packet[1]);
                 }
             }
+            if (status && packet[1] == 4) {
+                if (opcode == HCI_OPCODE_HCI_WRITE_AUTOMATIC_FLUSH_TIMEOUT)
+                    link_options.status(LinkOptions::Flush, status);
+                if (opcode == HCI_OPCODE_HCI_QOS_SETUP)
+                    link_options.status(LinkOptions::Qos, status);
+            }
+            if (opcode == HCI_OPCODE_HCI_WRITE_AUTOMATIC_FLUSH_TIMEOUT && packet[1] == 6 &&
+                link_options.finish(LinkOptions::Flush, little_endian_read_16(packet, 6)))
+                printf("[HCI] Flush complete status=0x%02X\n", status);
+            break;
+        }
+
+        case HCI_EVENT_QOS_SETUP_COMPLETE: {
+            if (size >= 23 && packet[1] == 21 &&
+                link_options.finish(LinkOptions::AwaitQos, little_endian_read_16(packet, 3))) {
+                printf("[HCI] QoS complete status=0x%02X service=%u latency=%lu us\n",
+                       packet[2], packet[6], (unsigned long)little_endian_read_32(packet, 15));
+            }
             break;
         }
 
@@ -1092,6 +1179,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                     break;
                 }
 
+                pairing_backup.begin(conn_addr);
                 acl_handle = handle;
                 scan_probe.connect(to_ms_since_boot(get_absolute_time()));
                 pending_control_cid = pending_interrupt_cid = 0;
@@ -1157,7 +1245,8 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             if (status != ERROR_CODE_SUCCESS) {
                 link_encrypted = false;
                 // Transient failures must not destroy a valid pairing.
-                if (status == ERROR_CODE_AUTHENTICATION_FAILURE || status == ERROR_CODE_PIN_OR_KEY_MISSING) {
+                if (status == ERROR_CODE_PIN_OR_KEY_MISSING) {
+                    pairing_backup.clear();
                     printf("[HCI] Authentication rejected, drop stored key for %s\n", bd_addr_to_str(current_device_addr));
                     gap_drop_link_key_for_bd_addr(current_device_addr);
                 }
@@ -1180,6 +1269,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                 retire_hid_setup();
             } else if (!link_encrypted) {
                 link_encrypted = true;
+                pairing_backup.clear();
                 arm_hid_setup_timer();
                 advance_hid_setup();
             }
@@ -1212,6 +1302,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             if (acl_handle == HCI_CON_HANDLE_INVALID ||
                 hci_event_disconnection_complete_get_connection_handle(packet) != acl_handle ||
                 hci_event_disconnection_complete_get_status(packet) != ERROR_CODE_SUCCESS) break;
+            pairing_backup.rollback();
             if (!hid_channels_failed) reset_disconnected_hid();
             cancel_setup_timers();
             pending_control_cid = pending_interrupt_cid = 0;
@@ -1252,6 +1343,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             const uint8_t reason = hci_event_disconnection_complete_get_reason(packet);
             pairing_attempt_failed();
             acl_handle = HCI_CON_HANDLE_INVALID;
+            link_options.disconnect();
             scan_probe.disconnect();
             check_dse = true;
             link_encrypted = false;
@@ -1300,34 +1392,9 @@ static void finish_hid_setup() {
     device_found = false;
     pairing_window_open = false;
     pairing_search_pending = false;
-    // Latency: set an automatic flush timeout on the ACL link so
-    // haptic/output packets that can't get on-air within a few BT
-    // slots are DROPPED rather than retransmitted late. A stale
-    // haptic packet arriving late feels worse (laggy/jittery) than
-    // a momentary gap, so for a real-time haptic stream this trades
-    // rare tiny dropouts for lower worst-case latency and less
-    // jitter — closer to USB's fixed cadence. Units are 0.625 ms;
-    // configurable via bt_flush_timeout (0 = default/infinite).
-    if (acl_handle != HCI_CON_HANDLE_INVALID) {
-        const uint16_t ft = get_config().bt_flush_timeout;
-        if (ft > 0) {
-            hci_send_cmd(&hci_write_automatic_flush_timeout, acl_handle, ft);
-            printf("[L2CAP] Set automatic flush timeout: %u (%.2f ms)\n", ft, ft * 0.625f);
-        }
-        // QoS setup: request the baseband schedule this link with a
-        // tight, consistent service interval (lower latency / less
-        // poll jitter) — the lever that targets BT slot scheduling
-        // directly. Guaranteed service, token rate sized for the
-        // haptic stream, latency from config (us). 0 = don't request.
-        const uint16_t qos_lat_us = get_config().bt_qos_latency_us;
-        if (qos_lat_us > 0) {
-            // flags=0, service_type=2 (Guaranteed), token_rate=8000 B/s,
-            // peak_bw=8000 B/s, latency=qos_lat_us, delay_var=qos_lat_us
-            hci_send_cmd(&hci_qos_setup, acl_handle, 0, 2,
-                         8000, 8000, (uint32_t)qos_lat_us, (uint32_t)qos_lat_us);
-            printf("[L2CAP] QoS setup requested: latency=%u us\n", qos_lat_us);
-        }
-    }
+    if (acl_handle != HCI_CON_HANDLE_INVALID)
+        link_options.begin(acl_handle, get_config().bt_flush_timeout,
+                           get_config().bt_qos_latency_us, to_ms_since_boot(get_absolute_time()));
     // Successful pair removes this specific MAC from the persistent
     // blacklist (treated as user-explicit re-pair in PS+Share mode).
     bt_blacklist_remove(current_device_addr);
@@ -1532,7 +1599,7 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
                 }
                 if (!pending_send_valid) break;
                 const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
-                const bool audio = pending_send.data[1] == 0x36;
+                const bool audio = zero_gate::audio(pending_send.data + 1, pending_send.len - 1);
                 const uint32_t age = now_ms - pending_send.enqueued_ms;
                 if (audio && pending_send.native_audio) {
                     const uint32_t gap = now_ms - native_progress_ms;
@@ -1601,6 +1668,12 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
                         if (age > g_audio_transport_stats.max_age_ms) g_audio_transport_stats.max_age_ms = age;
                         if (status == 0) {
                             ++g_audio_transport_stats.sent;
+#ifdef DS5_AUDIO_PACKET_DIAGNOSTICS
+                            if (pending_send.len == 1 + zero_gate::short_size && pending_send.data[1] == 0x32)
+                                ++g_audio_transport_stats.sent_142;
+                            else if (pending_send.len == 1 + 398 && pending_send.data[1] == 0x36)
+                                ++g_audio_transport_stats.sent_398;
+#endif
                             if (pending_send.native_audio) native_progress_ms = now_ms;
                         }
                         else if (status == BTSTACK_ACL_BUFFERS_FULL && pending_send_retries >= retry_limit)
@@ -1662,12 +1735,12 @@ void bt_discard_audio() {
     reserved_valid = false;
     consecutive_controls = 0;
     native_queued = 0;
-    if (pending_send_valid && pending_send.data[1] == 0x36) pending_send_valid = false;
+    if (pending_send_valid && zero_gate::audio(pending_send.data + 1, pending_send.len - 1)) pending_send_valid = false;
     const uint count = queue_get_level(&send_fifo);
     static send_element item;
     for (uint i=0; i<count; ++i) {
         if (!queue_try_remove(&send_fifo, &item)) break;
-        if (item.data[1] != 0x36) queue_try_add(&send_fifo, &item);
+        if (!zero_gate::audio(item.data + 1, item.len - 1)) queue_try_add(&send_fifo, &item);
     }
 }
 
@@ -1690,7 +1763,8 @@ void bt_discard_speaker_audio() {
 void __not_in_flash_func(bt_write)(const uint8_t *data, const uint16_t len) {
     if (data == nullptr || len < 4 || len > sizeof(send_element::data) - 1) return;
     if (hid_interrupt_cid == 0) return;
-    if (data[0] == 0x36 && get_config().auto_haptics_enable == 0 && !native_audio_waiting()) {
+    const bool audio = zero_gate::audio(data, len);
+    if (audio && get_config().auto_haptics_enable == 0 && !native_audio_waiting()) {
         native_progress_ms = to_ms_since_boot(get_absolute_time());
         consecutive_controls = 0;
     }
@@ -1702,11 +1776,11 @@ void __not_in_flash_func(bt_write)(const uint8_t *data, const uint16_t len) {
         ++g_audio_transport_stats.duplicate_controls;
         return;
     }
-    const bool reserve = data[0] == 0x36 && get_config().auto_haptics_enable == 0 &&
+    const bool reserve = audio && get_config().auto_haptics_enable == 0 &&
         (reserved_valid || queued_controls >= 2);
     // Core0 owns all FIFO access. Evict only the oldest queued audio;
     // rotating the original count preserves the order of every remaining report.
-    if (!reserve && ((data[0] == 0x36 && queue_get_level(&send_fifo) >= kAudioQueueLimit) || queue_is_full(&send_fifo))) {
+    if (!reserve && ((audio && queue_get_level(&send_fifo) >= kAudioQueueLimit) || queue_is_full(&send_fifo))) {
         const uint count = queue_get_level(&send_fifo);
         bool removed = false;
         static send_element retained;
@@ -1721,7 +1795,7 @@ void __not_in_flash_func(bt_write)(const uint8_t *data, const uint16_t len) {
                 if (i == 0) break;
                 continue;
             }
-            if (!removed && retained.data[1] == 0x36) {
+            if (!removed && zero_gate::audio(retained.data + 1, retained.len - 1)) {
                 removed = true;
                 if (retained.native_audio) --native_queued;
                 ++g_audio_transport_stats.overflow;
@@ -1730,17 +1804,20 @@ void __not_in_flash_func(bt_write)(const uint8_t *data, const uint16_t len) {
             }
             queue_try_add(&send_fifo, &retained);
         }
-        if (!removed && data[0] == 0x36) { ++g_audio_transport_stats.overflow; return; }
+        if (!removed && audio) { ++g_audio_transport_stats.overflow; return; }
     }
     static send_element packet{};
     const auto *state = output_report_state(data, len);
     packet.lightbar_restore = state && state_report_is_lightbar_restore(state);
-    packet.native_audio = data[0] == 0x36 && get_config().auto_haptics_enable == 0;
+    packet.native_audio = audio && get_config().auto_haptics_enable == 0;
     packet.enqueued_ms = to_ms_since_boot(get_absolute_time());
     packet.len = len + 1;
     packet.data[0] = 0xA2;
     memcpy(packet.data + 1, data, len);
-    fill_output_report_checksum(packet.data + 1, len);
+    if (len == 398 && data[0] == 0x36)
+        fill_output_report_checksum(packet.data + 1, len, audio_crc_table);
+    else
+        fill_output_report_checksum(packet.data + 1, len);
 
     if (reserve) {
         if (reserved_valid) ++g_audio_transport_stats.reserved_replaced;
@@ -1750,7 +1827,7 @@ void __not_in_flash_func(bt_write)(const uint8_t *data, const uint16_t len) {
     }
     if (!queue_try_add(&send_fifo, &packet)) {
         if (control) ++g_audio_transport_stats.control_drops;
-        if (data[0] == 0x36) ++g_audio_transport_stats.overflow;
+        if (audio) ++g_audio_transport_stats.overflow;
         static uint32_t last_warning_ms = 0;
         const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
         if (now_ms - last_warning_ms >= 1000) {
@@ -1767,7 +1844,8 @@ void __not_in_flash_func(bt_write)(const uint8_t *data, const uint16_t len) {
         if (len >= 66) memcpy(last_control_state, packet.data + 4, sizeof(last_control_state));
     }
     if (packet.native_audio) ++native_queued;
-    if (queue_get_level(&send_fifo) == 1) {
+    const auto depth_after_add = queue_get_level(&send_fifo);
+    if (depth_after_add == 1) {
         interrupt_request_ms = packet.enqueued_ms;
         l2cap_request_can_send_now_event(hid_interrupt_cid);
     }

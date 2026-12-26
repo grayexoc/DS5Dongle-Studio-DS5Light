@@ -12,7 +12,8 @@ public:
     // rearms after a valley or when the attack has settled into a steady bed.
     float update(float envelope, float gated_envelope,
                  float lower_band = 0.0f, float upper_band = 0.0f,
-                 bool upper_dominates = false) {
+                 bool upper_dominates = false,
+                 float sample = 0, float low_power = 0, float upper_power = 0) {
         const bool past_crest = envelope <= fast;
         fast += .006f * (envelope - fast);
         if (fast <= .80f * slow) armed = true;
@@ -65,13 +66,25 @@ public:
             attack_blend = .16f + .24f * rise_contrast;
             sharp_candidate = steep_rise || fast > 9.0f * slow;
             sharp_accent = false;
+            start_sample = sample;
+            start_fast = fast;
+            slope = std::clamp((envelope - fast) / (fast + .015f), 0.f, 1.f);
             attack_peak = attack_valley = fast;
             valley_samples = 0;
             follow_up_samples = 5760; // 120 ms after this texture ends
         }
         const int attack_age = attack_samples - remaining;
-        if (sharp_candidate && attack_age == accent_check_samples) {
-            sharp_accent = upper_dominates && fast > 6.75f * slow;
+        if (attack_age == accent_check_samples) {
+            const float growth = std::clamp((attack_peak - start_fast) / (start_fast + .012f), 0.f, 1.f);
+            const float upper = std::clamp((upper_power - .35f * low_power) /
+                (upper_power + low_power + 1e-9f) * 1.4f, 0.f, 1.f);
+            const bool original = sharp_candidate && upper_dominates && fast > 6.75f * slow;
+            const float score = original ? 1.f : std::clamp((.45f * slope + .55f * growth - .18f) *
+                1.35f * upper * 2.25f, 0.f, 1.f);
+            accent_peak = std::max(attack_blend * (float(attack_samples - accent_peak_samples) / (attack_samples - ramp_samples)), .12f + .46f * score);
+            if (!(start_sample * sample < 0 && (sample < 0 ? -sample : sample) > .12f * fast))
+                accent_peak = std::min(accent_peak, .30f);
+            sharp_accent = true;
         }
         // Give the existing crossover time to settle while the original attack plays.
         if (remaining == band_check_remaining) {
@@ -88,7 +101,6 @@ public:
         float blend = attack_blend * std::min(rise, decay);
         if (sharp_accent) {
             // Keep the start causal, then bring up the accent over two ms.
-            constexpr float accent_peak = .58f;
             if (attack_age < accent_peak_samples) {
                 const float start = attack_blend * (attack_samples - accent_check_samples) /
                     (attack_samples - ramp_samples);
@@ -118,6 +130,14 @@ public:
         return blend * direction_gain;
     }
 
+    float body_weight(float blend) const {
+        const float existing = std::max(0.f, blend - .40f);
+        const int age = attack_samples - remaining;
+        if (blend <= .14f || age <= accent_check_samples) return existing;
+        const float ramp = std::min(1.f, (age - accent_check_samples) * (1.f / ramp_samples));
+        return existing + .74f * (std::min(.40f, blend) - .14f) * ramp;
+    }
+
     float emphasize_onset(float sample, float envelope_peak) const {
         const int age = attack_samples - remaining;
         constexpr int onset_samples = 720; // 15 ms at 48 kHz.
@@ -139,6 +159,7 @@ private:
     static constexpr int valley_hold_samples = 96; // 2 ms
     static constexpr int band_check_remaining = attack_samples - 480; // 10 ms after onset
     float fast = 0.0f, slow = 0.0f;
+    float start_sample = 0, start_fast = 0, slope = 0, accent_peak = 0;
     float attack_peak = 0.0f;
     float attack_valley = 0.0f;
     float blend_reduction = 0.0f;

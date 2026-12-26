@@ -16,8 +16,8 @@ from studio_i18n import text as tr
 from studio_power import blocked
 from studio_settings_protocol import PartialApplyError
 from device_diagnostics import (collect_snapshot, measure_reports, run_output_test,
-                                with_selected_device, RUMBLE_TEST_MODES, audio_recovery_candidates,
-                                finish_speaker_measurement, audio_signal_guidance)
+                                with_selected_device, RUMBLE_TEST_MODES, ROUTE_CHANGED, audio_recovery_candidates,
+                                finish_speaker_measurement, speaker_checkpoint, audio_signal_guidance)
 
 
 TEST_NAMES = dict(haptic_left='왼쪽 햅틱', haptic_right='오른쪽 햅틱', speaker='스피커',
@@ -338,11 +338,24 @@ class DeviceDiagnosticsDialog:
                 else:
                     value = with_selected_device(binding, identity,
                         lambda device:operation(device, identity), self.cancel)
-                if kind == 'speaker_meter' and 'speaker_counters' in value and not self.cancel.wait(5):
+                if kind == 'speaker_meter' and 'speaker_counters' in value:
+                    start = time.monotonic()
+                    checks = []
+                    if value.get('usb_playback') and 'usb_audio_blocks' in value['status']:
+                        for offset in (0.5, 2.5):
+                            if self.cancel.wait(max(0, start + offset - time.monotonic())):
+                                break
+                            try:
+                                checks.append(with_selected_device(binding, identity,
+                                    lambda device:speaker_checkpoint(device, self.cancel.is_set), self.cancel))
+                            except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
+                                value.setdefault('page_errors', {})['buffer'] = str(exc)
+                                break
                     try:
-                        with_selected_device(binding, identity,
-                            lambda device:finish_speaker_measurement(device, value,
-                                (time.monotonic() - started + 1) * 1000, self.cancel.is_set), self.cancel)
+                        if not self.cancel.wait(max(0, start + 5 - time.monotonic())):
+                            with_selected_device(binding, identity,
+                                lambda device:finish_speaker_measurement(device, value,
+                                    (time.monotonic() - started + 1) * 1000, self.cancel.is_set, checks), self.cancel)
                     except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
                         value.setdefault('page_errors', {})['speaker_delta'] = str(exc)
                 if kind in ('snapshot', 'speaker_meter','axes') and binding.snapshot() != identity:
@@ -786,6 +799,10 @@ class DeviceDiagnosticsDialog:
         except queue.Empty:
             self.job = self.window.after(100, self.poll)
             return
+        if kind == 'speaker_meter' and value and not self.cancel.is_set():
+            failure = value.get('page_errors', {}).get('speaker_delta')
+            if failure:
+                error = ROUTE_CHANGED if failure == ROUTE_CHANGED else '상태 조회 실패'
         self.axes_start=None
         self.busy = False
         for button in self.buttons:button.configure(state='normal')
@@ -965,7 +982,8 @@ class DeviceDiagnosticsDialog:
             from device_diagnostics import speaker_reasons
             reasons=speaker_reasons(status,value.get('speaker_settings') or {})
             self.audio_hint.set((' · '.join(tr(r) for r in reasons)+'\n' if reasons else '')+
-                                tr(audio_signal_guidance(value)))
+                                tr(audio_signal_guidance(value)) +
+                                ('\n' + tr(value['buffer_hint']) if value.get('buffer_hint') else ''))
             mode = {0:tr('끔'),1:'Mix',2:'Replace'}.get(status.get('auto_haptics'), tr('미확인'))
             route = {'speaker': '스피커', 'headset': '헤드셋'}.get(status.get('output_route'))
             self.identity_text.set('DualSense · '+tr('연결됨' if status.get('connected') else '연결 해제')+

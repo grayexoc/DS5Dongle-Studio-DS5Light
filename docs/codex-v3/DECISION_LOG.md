@@ -113,3 +113,11 @@ Use the 16:15 stereo speaker converter and exchange producer/encoder buffer indi
 ### Studio v60 firmware refresh — optional Bluetooth diagnostics
 
 The default path keeps scan suppression, AFH assessment disable/readback and link recovery. Diagnostic 0x1e page 9 reads status. Page 10 starts or renews a 30-second window and page 11 stops it. Run `python tools/read_scan_probe.py --seconds 60` to collect input gaps and HCI scan state. The tool renews every five seconds and requests a stop on exit. Disconnect ends the window. A status read alone leaves monitoring off.
+
+### Adopt compact Bluetooth audio and silent-stream suppression
+
+Shared Windows playback produced a peak of 1 during digital silence. Use an inclusive ±1 threshold on input and preserve nonzero quantized haptic tails. Enable transport switching in ordinary firmware. Keep per-size counters behind DS5_AUDIO_PACKET_DIAGNOSTICS (off by default). With diagnostics enabled, page 7 of command 0x1e exposes marker 0xa1 at reply offset 54 and little-endian uint32 counts at 55 and 59 for accepted 142- and 398-byte reports. These indicate L2CAP acceptance only.
+
+### DS5Light v1.2.10 / Studio v61
+
+Match profile notifications by physical USB parent when both Windows parent IDs are available. Reject parent or serial conflicts. Keep polling for older devices and retry metadata timeouts without requiring a USB arrival event.

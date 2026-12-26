@@ -50,7 +50,11 @@ for _section in SECTIONS:
     if _section['title'] == 'Auto-Haptics & Speaker Effect Leak':
         _section['fields'].append([0xC9, 'ah_highpass', 'u8', 'Haptic high-pass', 'number', [0, 2]])
 
+    if _section['title'] == 'Gyro Aiming':
+        _section['fields'].append([0xCA, 'gyro_buttons', 'u8', 'Activation buttons', 'bits', ['L2','R2','L1','R1','L3','R3']])
+
 FIELDS = {f[1]: f for s in SECTIONS for f in s["fields"]}
+FIELDS['gyro_mode'][5].append([8, 'Any selected button'])
 for _key,_name in (('disable_usb_sn','Hide USB serial number'),('r2t_mode','Game rumble to triggers'),('gyro_mode','Gyro activation')):
     FIELDS[_key][3]=_name
 

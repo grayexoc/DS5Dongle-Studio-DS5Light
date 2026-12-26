@@ -197,7 +197,8 @@ static bool set_field_in(Config_body &new_config, uint8_t field_id, uint8_t cons
         case 0x2c: { uint8_t v{}; if(!read_config_value(v,buffer,bufsize))return false; new_config.at_strength=v; break; }
         case 0x2d: { uint8_t v{}; if(!read_config_value(v,buffer,bufsize))return false; new_config.at_threshold=v; break; }
         case 0x2e: { uint8_t v{}; if(!read_config_value(v,buffer,bufsize))return false; new_config.at_start_pos=v; break; }
-        case 0x2f: { uint8_t v{}; if(!read_config_value(v,buffer,bufsize))return false; new_config.gyro_mode=v; break; }
+        case 0x2f: { uint8_t v{}; if(!read_config_value(v,buffer,bufsize) || v > 8)return false; new_config.gyro_mode=v; break; }
+        case 0xca: { uint8_t v{}; if(!read_config_value(v,buffer,bufsize) || v > 63)return false; new_config.gyro_buttons=v; break; }
         case 0x30: { uint8_t v{}; if(!read_config_value(v,buffer,bufsize))return false; new_config.gyro_sens=v; break; }
         case 0x31: { uint8_t v{}; if(!read_config_value(v,buffer,bufsize))return false; new_config.gyro_axis=v; break; }
         case 0x32: { uint8_t v{}; if(!read_config_value(v,buffer,bufsize))return false; new_config.gyro_invert=v; break; }
@@ -532,6 +533,7 @@ static bool get_config_field_from(const Config_body &config, uint8_t field_id, u
         case 0x2d: return write_config_value(buffer, bufsize, config.at_threshold);
         case 0x2e: return write_config_value(buffer, bufsize, config.at_start_pos);
         case 0x2f: return write_config_value(buffer, bufsize, config.gyro_mode);
+        case 0xca: return write_config_value(buffer, bufsize, uint8_t(config.gyro_buttons <= 63 ? config.gyro_buttons : 0));
         case 0x30: return write_config_value(buffer, bufsize, config.gyro_sens);
         case 0x31: return write_config_value(buffer, bufsize, config.gyro_axis);
         case 0x32: return write_config_value(buffer, bufsize, config.gyro_invert);

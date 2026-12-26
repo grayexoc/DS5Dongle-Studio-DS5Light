@@ -92,6 +92,10 @@ class SettingsDocument:
         raw=data.get('fields',data.get('settings',data))
         if not isinstance(raw,dict):raise ValueError(_ui_tr('설정 형식 오류'))
         changes={k:v for k,v in raw.items() if k in EDITABLE and k in self.baseline and (k!='macro_disable' or take_macro_mask)}
+        if 'gyro_buttons' not in self.baseline and (raw.get('gyro_mode')==8 or raw.get('gyro_buttons',0)):
+            raise ValueError(_ui_tr('다중 버튼을 지원하는 펌웨어가 필요합니다.'))
+        if 'cfgVersion' in data and 'gyro_buttons' in self.baseline and 'gyro_buttons' not in raw:
+            changes['gyro_buttons']=0
         if 'cfgVersion' in data and 'lightbar_fixed' in self.baseline and 'lightbar_fixed' not in raw:
             changes['lightbar_fixed']=0
         if any(k in raw and k not in self.baseline for k in LIGHTBAR_FIELDS):

@@ -10,6 +10,7 @@ def title(ko, en):
 PLANS = {
     'Gyro Aiming': [
         ('자이로 출력·작동 조건', 'Gyro output & activation', 'gyro_output gyro_mode', False, False),
+        ('', '', 'gyro_buttons', False, True),
         ('감도', 'Sensitivity', 'gyro_sens_mode gyro_sens gyro_sens_y gyro_natural_x10 gyro_natural_y_x10', False, True),
         ('방향·회전 보정', 'Direction & calibration', 'gyro_axis gyro_invert gyro_scale_trim_x100', True, True),
         ('Flick·게임 회전값', 'Flick & game rotation', 'flick_angle flick_counts_360', False, True)],

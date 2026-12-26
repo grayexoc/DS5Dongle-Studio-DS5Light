@@ -505,3 +505,11 @@ Built the Windows x64 package and Pico 2 W Release firmware. App discovery ran 9
 ### Studio v60 firmware refresh — diagnostic checks
 
 A 60-second host simulation with 12,000 input reports produced zero detailed samples and zero HCI scan reads by default. Timed monitoring, expiry across clock wrap, delayed responses, AFH readback, scan protection, input recovery, HID dispatch and the diagnostic tool lifecycle passed host checks. Built Pico 2 W v60 and verified RP2350 ARM Secure metadata. Physical verification of this refresh is pending.
+
+### Studio v60 compact audio
+
+Test firmware passed native shared and exclusive playback checks. Mix and Replace tests covered Front, Rear, silence and resume. With speaker output enabled, the external microphone detected all 24 short (20 ms) and 24 longer (110 ms) tones across Mix and Replace. One speaker underrun was observed at each stream start in the longer tests. Production source passed host checks for packet packing, queue retries, reset, diagnostics and haptic delivery. A production build and on-device checks of that build are pending.
+
+### DS5Light v1.2.10 / Studio v61
+
+The Windows app matched the notification collection on the connected Pico and observed both DualSense to Mix and Mix to DualSense in 0.406 s each. The original profile and volume checksum were restored. The packaged app passed its isolated smoke test. The v61 UF2 passed block and BIN checks. Its build flags match the tested v60 audio build except for the version. The v61 image has not been flashed.

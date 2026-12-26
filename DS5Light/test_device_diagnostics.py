@@ -120,10 +120,117 @@ class DiagnosticTests(unittest.TestCase):
         self.assertIsNone(speaker_block_reason(speaker_settings(client)))
         self.assertNotIn('speaker_diagnostics', decode_status(response()))
 
+    def test_speaker_bulk_read_and_legacy_fallback(self):
+        from device_diagnostics import speaker_settings, SettingsClient
+        client = SettingsClient(None)
+        reply = bytes((0x66,12,0,3,16,1,0,2,1,80,5,1,2))
+        expected = dict(disable_speaker=0, speaker_volume=80, speaker_gain=2)
+        with patch.object(client, 'command', return_value=reply) as command:
+            self.assertEqual(speaker_settings(client,'speaker'), expected)
+            self.assertEqual(command.call_count,1)
+            self.assertEqual(command.call_args.args, (12,bytes((3,16,2,5))))
+        client.bulk = None
+        with patch.object(client,'command',side_effect=TimeoutError), patch.object(client,'read_one',side_effect=[0,80,2]):
+            self.assertEqual(speaker_settings(client,'speaker'),expected)
+        with patch.object(client,'read_one',side_effect=[0,TimeoutError()]):
+            with self.assertRaises(RuntimeError):
+                speaker_settings(client,'headset')
+
+    def test_measurement_rejects_same_mode_switch_and_restart(self):
+        from device_diagnostics import finish_speaker_measurement
+        page = response(3)
+        page[9:11] = bytes((1,3))
+        initial = decode_usb_playback(page)
+        status = response()
+        final = bytearray(status)
+        struct.pack_into('<I',final,43,5000)
+        for offset in (11,27,None):
+            report = dict(status=decode_status(status),usb_playback=initial,
+                          speaker_counters=dict(underrun=0))
+            end = bytearray(page)
+            checks = []
+            if offset is None:
+                checks.append(({}, {}, dict(initial, config_revision=1)))
+            else:
+                end[offset] = 1
+            with patch('device_diagnostics.tagged_command',side_effect=[final,response(2),end]):
+                with self.assertRaisesRegex(RuntimeError,'오디오 경로'):
+                    finish_speaker_measurement(None,report,7000,lambda:False,checks)
+            self.assertNotIn('speaker_delta',report)
+            self.assertNotIn('audio_observation',report)
+
+    def test_measurement_checks_initial_profile_against_playback_revision(self):
+        from device_diagnostics import finish_speaker_measurement
+        page = response(3)
+        page[9:11] = bytes((1,3))
+        final = response()
+        struct.pack_into('<I',final,43,5000)
+        report = dict(status=decode_status(response()),usb_playback=decode_usb_playback(page),
+                      profile=dict(config_token='01000000abcdabcd'),speaker_counters=dict(underrun=0))
+        with patch('device_diagnostics.tagged_command',side_effect=[final,response(2)]):
+            with self.assertRaisesRegex(RuntimeError,'오디오 경로'):
+                finish_speaker_measurement(None,report,7000,lambda:False)
+        report['profile']['config_token']='00000000abcdabcd'
+        with patch('device_diagnostics.tagged_command',side_effect=[final,response(2),page]):
+            finish_speaker_measurement(None,report,7000,lambda:False)
+        self.assertEqual(report['speaker_delta'],{'underrun':0})
+
+    def test_counter_reset_does_not_recommend_larger_buffer(self):
+        from device_diagnostics import buffer_advice, speaker_increment
+        report,checks = self.buffer_fixture((0,10,2))
+        client = Mock()
+        buffer_advice(report,checks,client)
+        self.assertNotIn('buffer_hint',report)
+        client.read_one.assert_not_called()
+        with self.assertRaises(ValueError):
+            speaker_increment(2,10,2500)
+        self.assertEqual(speaker_increment(1,0xffffffff,2500),2)
+
+    def test_buffer_advice(self):
+        from device_diagnostics import buffer_advice
+        for values, size, expected in [
+                ((1,1,1), 48, '초반'), ((1,2,2), 48, None),
+                ((0,1,2), 48, '64'), ((0,1,2), 64, '반복'), ((0,1,2), 96, '반복'),
+                ((0,0,0), 48, None)]:
+            report, checks = self.buffer_fixture(values)
+            client = Mock()
+            client.read_one.return_value = size
+            buffer_advice(report, checks, client)
+            hint = report.get('buffer_hint', '')
+            if expected:
+                self.assertIn(expected, hint)
+            else:
+                self.assertFalse(hint)
+            self.assertEqual('64' in hint, expected == '64')
+            self.assertEqual(len(client.mock_calls), int(values == (0,1,2)))
+
+    @staticmethod
+    def buffer_fixture(values):
+        playback = dict(known=True, active=True, generation=1, config_revision=1, rear_link_epoch=1)
+        status = dict(ready=True, audio_stream=True, output_route='speaker', uptime_ms=0, usb_audio_blocks=0)
+        report = dict(status=status, usb_playback=playback, speaker_settings=dict(disable_speaker=0),
+                      speaker_counters=dict(underrun=0))
+        return report, [(dict(status, uptime_ms=t, usb_audio_blocks=t), dict(underrun=v), playback.copy())
+                        for t,v in zip((500,2500,5000), values)]
+
+    def test_buffer_advice_rejects_unstable_measurement(self):
+        from device_diagnostics import buffer_advice
+        for idx,key,val in [(2,'generation',2),(2,'config_revision',2),(2,'rear_link_epoch',2),
+                            (2,'active',False),(0,'host_muted',True),(0,'ready',False),
+                            (0,'usb_audio_blocks',620),(0,'output_route','headset')]:
+            report, checks = self.buffer_fixture((0,1,2))
+            checks[1][idx][key] = val
+            client = Mock()
+            buffer_advice(report, checks, client)
+            self.assertNotIn('buffer_hint', report)
+            self.assertFalse(client.mock_calls)
+
     def test_speaker_counter_wrap_and_optional_pages(self):
         from device_diagnostics import finish_speaker_measurement
         client = Mock()
         client.metadata.return_value = b'fw'
+        client.profile.return_value = {'index': 0}
+        client.read_fields.return_value = (dict(disable_speaker=0, speaker_volume=80, speaker_gain=2), [])
         status = response()
         status[57:59] = bytes((1, 1))
         struct.pack_into('<I', status, 43, 1000)
@@ -138,7 +245,8 @@ class DiagnosticTests(unittest.TestCase):
         status = bytearray(status)
         struct.pack_into('<I', status, 43, 6000)
         struct.pack_into('<4I', counters, 9, 1, 10, 22, 31)
-        with patch('device_diagnostics.tagged_command', side_effect=[status, counters]):
+        with patch('device_diagnostics.SettingsClient', return_value=client), \
+             patch('device_diagnostics.tagged_command', side_effect=[status, counters]):
             finish_speaker_measurement(None, report, 7000, lambda: False)
         self.assertEqual(list(report['speaker_delta'].values()), [2, 0, 2, 1])
         status[58] = 2
@@ -236,7 +344,7 @@ class DiagnosticTests(unittest.TestCase):
     def test_unsupported_snapshot_is_exportable_and_no_profile_write_occurs(self):
         class Unsupported:
             def metadata(self, command):return b'fw'
-            def profile(self):return {'index': 0}
+            def profile(self, **kwargs):return {'index': 0}
             def command(self, *args, **kwargs):raise TimeoutError('unsupported')
         with patch('device_diagnostics.SettingsClient', return_value=Unsupported()):
             result = collect_snapshot(None, DeviceIdentity(hid_path=b'a'))
@@ -970,6 +1078,13 @@ class DialogTests(unittest.TestCase):
         self.dialog.results.put(('test',None,None))
         self.dialog.poll()
         self.assertIsNone(self.app.device_diagnostics)
+
+    def test_changed_route_invalidates_speaker_measurement(self):
+        self.dialog.results.put(('speaker_meter',dict(status=dict(connected=True,ready=True,auto_haptics=0),
+            page_errors={'speaker_delta':'오디오 경로가 변경됐습니다. 다시 검사하세요.'}),None))
+        self.dialog.poll()
+        self.assertIn(tr('오디오 경로가 변경됐습니다. 다시 검사하세요.'),self.dialog.status.get())
+        self.assertTrue(all(str(b.cget('state'))=='disabled' for b in self.dialog.output_buttons))
 
     def test_failed_refresh_invalidates_visible_status_and_tests(self):
         self.dialog.report=dict(status=dict(connected=True,ready=True,auto_haptics=0))

@@ -35,8 +35,15 @@ def same_device(row,identity):
     if row.get('usage_page')!=0xff00 or row.get('usage')!=0x52:return False
     if identity.edge_serial_present is False:
         if row.get('serial_number'):return False
-    elif identity.serial:return row.get('serial_number')==identity.serial
-    # Windows collection paths differ only by &colNN on the same HID interface.
+    elif identity.serial and row.get('serial_number')!=identity.serial:return False
+    if not identity.hid_path or not row.get('path'):return False
+    from windows_device_identity import usb_parent_id
+    parent=identity.usb_parent_id or usb_parent_id(identity.hid_path)
+    if parent:
+        candidate=usb_parent_id(row['path'])
+        if candidate:return candidate.casefold()==parent.casefold()
+    if identity.serial and identity.edge_serial_present is not False:return True
+    # Older devices may expose no parent ID or serial.
     normalize=lambda path:re.sub(rb'&col[0-9a-f]{2}',b'',path.lower())
     return bool(identity.hid_path and normalize(row['path'])==normalize(identity.hid_path))
 

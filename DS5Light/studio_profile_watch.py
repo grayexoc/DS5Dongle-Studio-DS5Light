@@ -101,7 +101,8 @@ class ProfileWatch:
                 if error:delay=(.5,1.,2.,5.)[min(self.recovery_attempts-1,3)]
                 else:delay=.2 if not data else self.INTERVAL
                 if error and now+delay>=self.recovery_until:
-                    delay=float('inf') if self.event_discovery else 30.
+                    delay=(self.EVENT_SAFETY_INTERVAL if error is TimeoutError or not self.event_discovery
+                           else float('inf'))
                 if data and self.extended and self.events.healthy:delay=self.EVENT_SAFETY_INTERVAL
                 self.next_check=now+delay
         if self.discovery_pending and not paused and not self.busy:
@@ -121,6 +122,7 @@ class ProfileWatch:
         self.busy=True;self.next_check=now+self.INTERVAL
         def work():
             try:self.results.put((generation,read_current(identity,previous,full,binding=binding),None))
+            except TimeoutError:self.results.put((generation,None,TimeoutError))
             except Exception as exc:self.results.put((generation,None,str(exc)))
         try:start_thread(threading.Thread(target=work,name='DS5Light-profile-watch',daemon=True))
         except Exception as exc:self.results.put((generation,None,str(exc)))

@@ -42,6 +42,7 @@ class RumbleModeUnsupported(ValueError):pass
 class EdgeSerialUnsupported(ValueError):pass
 class TouchMouseUnsupported(ValueError):pass
 class HapticHighpassUnsupported(ValueError):pass
+class GyroButtonsUnsupported(ValueError):pass
 
 EDGE_SERIAL_STORAGE_FIELD=[0xC8,*FIELDS['disable_usb_sn'][1:]]
 
@@ -77,6 +78,8 @@ def validate_changes(values,changes,*,profile_snapshot=False):
         if key not in FIELDS:raise ValueError(_ui_tr('지원하지 않는 설정: ')+key)
         encode(FIELDS[key],value)
     merged=dict(values,**changes)
+    if merged.get('gyro_mode')==8 and 'gyro_buttons' not in merged:
+        raise GyroButtonsUnsupported(_ui_tr('다중 버튼을 지원하는 펌웨어가 필요합니다.'))
     if (not profile_snapshot and any(k in changes and changes[k]!=values.get(k)
                                      for k in ('auto_haptics_enable','mix_native_level','ah_dsp_source'))
             and merged.get('auto_haptics_enable')==1 and merged.get('mix_native_level',0)>0
@@ -407,8 +410,8 @@ class SettingsClient(StudioClient):
             return decode(field,r[5:5+struct.calcsize('<'+FORMATS[field[2]])],raw_slot=True)
         # Successful command 4 replies use the field ID in place of a status byte.
         unsupported=TouchMouseUnsupported if field[1] in TOUCH_MOUSE_FIELDS else ValueError
-        if field[1] == 'ah_highpass':
-            unsupported=HapticHighpassUnsupported
+        if field[1] in ('ah_highpass','gyro_buttons'):
+            unsupported=HapticHighpassUnsupported if field[1]=='ah_highpass' else GyroButtonsUnsupported
             r=self.command(4,bytes([fid]),accept=lambda reply:
                 len(reply)>=5 and (reply[2]==fid or reply[2:5]==bytes([0xff,fid,1])))
         else:
@@ -433,7 +436,7 @@ class SettingsClient(StudioClient):
         out={};unsupported=[]
         optional=[f for f in fields if f[1] in LIGHTBAR_FIELDS]
         rumble=[f for f in fields if f[1] in RUMBLE_FIELDS]
-        modes=[f for f in fields if f[1] in (USB_MODE_FIELDS | RUMBLE_MODE_FIELDS | EDGE_SERIAL_FIELDS | {'ah_highpass'})]
+        modes=[f for f in fields if f[1] in (USB_MODE_FIELDS | RUMBLE_MODE_FIELDS | EDGE_SERIAL_FIELDS | {'ah_highpass','gyro_buttons'})]
         fields=[f for f in fields if f[1] not in OPTIONAL_FIELDS]
         for f in modes:
             try:out[f[1]]=self.read_one(f)
@@ -477,6 +480,8 @@ class SettingsClient(StudioClient):
         values={k:v for k,v in values.items() if k!='disable_usb_sn'}
         if any(k not in EDITABLE for k in values):raise ValueError(_ui_tr('공사 중 또는 제외된 설정은 쓰지 않습니다.'))
         validate_changes(baseline,values,profile_snapshot=profile_snapshot)
+        if 'gyro_buttons' in values or values.get('gyro_mode')==8:
+            self.read_one(FIELDS['gyro_buttons'])
         serial_field=EDGE_SERIAL_STORAGE_FIELD if profile_snapshot else FIELDS['disable_usb_sn']
         for key in (USB_MODE_FIELDS | RUMBLE_MODE_FIELDS | EDGE_SERIAL_FIELDS).intersection(values):
             self.read_one(serial_field if key in EDGE_SERIAL_FIELDS else FIELDS[key])

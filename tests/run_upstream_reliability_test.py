@@ -61,6 +61,7 @@ constexpr int HCI_EVENT_AUTHENTICATION_COMPLETE=6, ERROR_CODE_SUCCESS=0;
 constexpr int ERROR_CODE_AUTHENTICATION_FAILURE=5, ERROR_CODE_PIN_OR_KEY_MISSING=6;
 uint16_t acl_handle=7;bool link_encrypted=true;
 uint8_t current_device_addr[6]{};
+struct {void clear(){}} pairing_backup;
 int drops=0,disconnects=0,searches=0,graces=0,encrypts=0;
 int hci_set_connection_encryption;
 uint8_t hci_event_authentication_complete_get_status(uint8_t *p) {return p[0];}
@@ -148,7 +149,8 @@ void ps_shortcut_reset(){++ps_resets;}
 void macro_reset(){++macro_resets;}
 void gyro_mouse_reset(){++mouse_resets;}
 void flick_stick_reset(){++flick_resets;}
-uint64_t suspend_at_us=1,reconnect_until_us=0;
+uint64_t link_started_us=0,suspend_at_us=1,reconnect_until_us=0;
+uint64_t time_us_64(){return 0;}
 bool report_dirty=false,g_tm_down=true,bt_link_up=true;
 uint8_t prev_b7=1,prev_b8=2,prev_b9=3;
 uint8_t g_sm_stick_x=0,g_sm_stick_y=255;
@@ -309,9 +311,9 @@ int main() {
  tud_hid_set_report_cb(0,0x60,3,p,2);assert(features==1);
  uint8_t event[]={8,7};auth(event);assert(!drops&&disconnects==1&&searches==1&&graces==1&&!link_encrypted);
  event[0]=5;auth(event);assert(!drops&&disconnects==1); // Late rejection after retirement.
- hid_setup_retiring=false;auth(event);hid_setup_retiring=false;event[0]=6;auth(event);assert(drops==2&&searches==3);
+ hid_setup_retiring=false;auth(event);hid_setup_retiring=false;event[0]=6;auth(event);assert(drops==1&&searches==3);
  hid_setup_retiring=false;event[0]=0;auth(event);assert(encrypts==1&&disconnects==3);
- event[1]=8;event[0]=5;auth(event);assert(drops==2&&disconnects==3);
+ event[1]=8;event[0]=5;auth(event);assert(drops==1&&disconnects==3);
  const int prior_disconnects=disconnects;
  connection_type=0;
  assert(!bt_disconnect()&&disconnects==prior_disconnects);

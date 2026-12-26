@@ -266,7 +266,8 @@ static void config_body_valid(Config_body &value) {
     if (body->at_threshold < 1) body->at_threshold = 30;   // ~12% pull arms it
     if (body->at_start_pos > 9) body->at_start_pos = 0;    // resist from the start of travel
     // Gyro aiming defaults (OFF by default).
-    if (body->gyro_mode > 7) body->gyro_mode = 0; // 5=R2, 6=L1, 7=R1 gates (v1.11.0)
+    if (body->gyro_buttons > 63) body->gyro_buttons = 0;
+    if (body->gyro_mode > 8) body->gyro_mode = 0;
     if (body->gyro_sens < 1 || body->gyro_sens > 100) body->gyro_sens = 50;
     // 2 = player space (accelerometer-derived). The clamp was still 1 when that
     // option was added, so selecting it was silently rewritten to yaw and the
@@ -922,7 +923,9 @@ bool active_profile_restore(uint8_t slot, uint32_t fingerprint) {
              (new_tail && old_tail && prefix_id(offsetof(Config_body, lightbar_fixed)) == fingerprint));
         const bool before_highpass = body.ah_highpass == 0xff &&
             prefix_id(offsetof(Config_body, ah_highpass)) == fingerprint;
-        if (!before_highpass && (body.rumble_mode != 0xff || !(previous_layout || older_layout))) return false;
+        if (body.gyro_buttons != 0xff) return false;
+        const bool before_buttons = prefix_id(offsetof(Config_body, gyro_buttons)) == fingerprint;
+        if (!before_buttons && !before_highpass && (body.rumble_mode != 0xff || !(previous_layout || older_layout))) return false;
     }
     // Validate a private copy. Restore identity/baseline only: never activate a
     // slot or overwrite the saved live settings loaded by config_load().

@@ -14,6 +14,40 @@ def run(name,code):
  p=subprocess.run([str(out/(name+'.exe'))],env=env,capture_output=True,text=True)
  (out/(name+'.txt')).write_text(p.stdout+p.stderr);print(name,p.stdout+p.stderr);p.check_returncode()
 
+bt_policy=(root/'src/bt.cpp').read_text(encoding='utf-8')
+wake_policy=(root/'src/wake.cpp').read_text(encoding='utf-8')
+run('pairing-and-suspend',r'''
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+using bd_addr_t=uint8_t[6];
+using link_key_t=uint8_t[16];
+using link_key_type_t=uint8_t;
+uint8_t db=5;
+unsigned stores=0;
+void bd_addr_copy(bd_addr_t dst,bd_addr_t src){memcpy(dst,src,6);}
+bool gap_get_link_key_for_bd_addr(bd_addr_t peer,link_key_t data,uint8_t *type){
+  assert(peer[0]==9);memset(data,db,16);*type=1;return db!=0;
+}
+void gap_store_link_key_for_bd_addr(bd_addr_t peer,link_key_t data,uint8_t type){
+  assert(peer[0]==9 && type==1);db=data[0];++stores;
+}
+#define WAKE_POWEROFF_DEBOUNCE_US 3000000
+''' + bt_policy[bt_policy.index('struct PairingBackup'):bt_policy.index('static PairingBackup')] +
+    extract(wake_policy,'static constexpr uint64_t suspend_timeout_us') + r'''
+int main(){
+  PairingBackup b;
+  bd_addr_t peer={9};
+  b.begin(peer);b.rollback();assert(!stores);
+  b.begin(peer);db=7;b.rollback();assert(db==5&&stores==1);
+  b.begin(peer);db=9;b.clear();b.rollback();assert(db==9&&stores==1);
+  b.begin(peer);b.clear();db=0;b.rollback();assert(!db&&stores==1);
+  b.begin(peer);db=3;b.rollback();assert(db==3&&stores==1);
+  assert(suspend_timeout_us(100,5000099)==7000000);
+  assert(suspend_timeout_us(100,5000100)==3000000);
+  assert(suspend_timeout_us(100,99)==3000000);
+}
+''')
 s=(root/'src/storage_redo.cpp').read_text(encoding='utf-8')
 s=re.sub(r'^#include.*\n','',s,flags=re.M)
 s=s.replace('    extern const uint8_t __flash_binary_end[];','')
@@ -144,6 +178,7 @@ run('health-task',r"""
 #include <cstdio>
 LinkHealth health;
 struct { void tick(uint32_t){} } afh;
+void link_options_task(uint32_t){}
 void scan_probe_task(uint32_t,bool){}
 bool hid_setup_retiring=false,hid_channels_failed=false,suspended=false,ready=true;
 bool bt_is_ready(){return ready;}
@@ -175,6 +210,7 @@ int main(){
 }
 """)
 run('queue',r"""
+#include "zero_gate.h"
 #include <deque>
 #include <cstring>
 #include <cstdint>
@@ -196,7 +232,12 @@ struct {int auto_haptics_enable=0;}cfg;auto&get_config(){return cfg;}
 int hid_interrupt_cid=1;
 send_element pending_send;bool pending_send_valid=false;
 bool state_report_is_lightbar_restore(const uint8_t*){return false;}
-void fill_output_report_checksum(uint8_t*,uint16_t){}
+uint32_t audio_crc_table[256];
+int audio_checks=0;
+void fill_output_report_checksum(uint8_t* data,uint16_t n,const uint32_t *table=nullptr){
+ assert((n==398 && data[0]==0x36) ? table==audio_crc_table : table==nullptr);
+ if(table)++audio_checks;
+}
 int requests=0;void l2cap_request_can_send_now_event(int){++requests;}
 """+s[s.index("struct AudioTransportStats"):s.index("struct ControlSend")]+extract(s,'static const uint8_t *output_report_state(')+'\n'+extract(s,'void __not_in_flash_func(bt_write)')+'\n'+extract(s,'void bt_discard_audio()')+r"""
 int main(){
@@ -204,6 +245,7 @@ int main(){
  for(int i=0;i<1000;i++){control[1]=i;bt_write(control,78);}assert(send_fifo.size()==1);
  uint8_t audio[398]{};audio[0]=0x36;audio[12]=64;
  for(int i=0;i<1000;i++)bt_write(audio,398);
+ assert(audio_checks==1000);
  assert(send_fifo.size()==8&&send_fifo.front().data[1]==0x31);
  pending_send.data[1]=0x36;pending_send_valid=true;bt_discard_audio();
  assert(!pending_send_valid&&send_fifo.size()==1&&send_fifo.front().data[1]==0x31);
@@ -253,7 +295,7 @@ int main(){
 
 s=(root/'src/audio.cpp').read_text(encoding='utf-8')
 start=s.index('        const unsigned state_size = auto_mode == 0 ? 0 : 65;')
-end=s.index('\n        bt_write(pkt, sizeof(pkt));',start)
+end=s.index('bt_write(pkt, sizeof(pkt));',start)
 run('packet',r"""
 #include <cassert>
 #include <cstring>
@@ -612,6 +654,8 @@ Config &get_config(){return config;}
 constexpr int MIC_OPUS_SIZE=71;
 struct mic_element {uint32_t generation;uint8_t data[MIC_OPUS_SIZE];};
 struct MicInputQueue {int count=0;} mic_fifo;
+int notifications=0;
+void notify_audio_worker(){assert(mic_fifo.count);++notifications;}
 bool bt_is_ready(){return true;}
 bool queue_is_full(MicInputQueue*){return false;}
 bool queue_try_remove(MicInputQueue*,void*){return false;}
@@ -637,7 +681,7 @@ int main(){process();assert(captured[0]==1&&captured[1]==1&&captured[959]==480);
  uint8_t incoming[MIC_OPUS_SIZE]{};
  mic_add_queue(incoming,sizeof(incoming));assert(!mic_fifo.count);
  config.disable_mic=false;++mic_stream_generation;write_limit=1920;process();assert(captured[0]==1);
- mic_add_queue(incoming,sizeof(incoming));assert(mic_fifo.count==1);
+ mic_add_queue(incoming,sizeof(incoming));assert(mic_fifo.count==1&&notifications==1);
  mic_decoder_ready=false;capture_bytes=0;assert(!audio_mic_active());process();mic_add_queue(incoming,sizeof(incoming));assert(!capture_bytes&&mic_fifo.count==1);
  int baseline=drains;
  for(unsigned i=0;i<1000;++i){++mic_now_mock;process();process();}
@@ -685,6 +729,7 @@ int main(){
 a=s.index('    const bool connected = bt_is_ready();',s.index('void __not_in_flash_func(audio_loop)'))
 b=s.index('    const bool speaker_enabled',a)
 run('stream-reset',r"""
+#include "zero_gate.h"
 #include <cstdint>
 #include <cstring>
 #include <cassert>
@@ -717,7 +762,8 @@ void reset_mic_stream(){++mic_generation;}
 struct Positions{uint speaker;int haptic;uint remainder;};
 Positions tick(bool seed){
 """+s[a:b]+r"""
- if(seed){audio_buf_pos=300;haptic_buf_pos=20;usb_remainder_bytes=3;audio_input_seen=true;last_audio_input_ms=now;}
+ if(reset_stream)assert(gate.quiet==0&&gate.speaker_quiet==0);
+ if(seed){gate.observe(96000,false,false);audio_buf_pos=300;haptic_buf_pos=20;usb_remainder_bytes=3;audio_input_seen=true;last_audio_input_ms=now;}
  return {audio_buf_pos,haptic_buf_pos,usb_remainder_bytes};
 }
 int main(){
@@ -979,6 +1025,16 @@ pump=s[a:b]
 q=(out/'queue.cpp').read_text(encoding='utf-8')
 q=q[:q.index('int main(){')]
 q=q.replace('uint32_t get_absolute_time(){return 100;}', 'uint32_t now=100;uint32_t get_absolute_time(){return now;}')
+run("compact-queue",q+r"""
+int main(){
+ uint8_t packet[142]{};int8_t pcm[64]{};
+ zero_gate::pack(packet,pcm,1,2,3,false);
+ bt_write(packet,142);assert(native_queued==1&&send_fifo.size()==1);
+ bt_discard_audio();assert(!native_queued&&send_fifo.empty());
+ packet[3]=7;assert(!zero_gate::audio(packet,142));
+ packet[3]=63;assert(!zero_gate::audio(packet,142));
+}
+""")
 continuity_code=q+r"""
 #include <vector>
 #include "rumble_delivery.h"
@@ -1134,11 +1190,35 @@ int main(){
  assert(delivered.back()==91&&g_audio_transport_stats.starvation_recoveries>0);
  while(!send_fifo.empty())pump();
  assert(!reserved_valid&&queued_controls==0);
+#ifdef DS5_AUDIO_PACKET_DIAGNOSTICS
+ assert(g_audio_transport_stats.sent_398==g_audio_transport_stats.sent);
+ assert(!g_audio_transport_stats.sent_142);
+ uint8_t compact[142]{};int8_t pcm[64]{};
+ zero_gate::pack(compact,pcm,1,2,3,false);
+ bt_write(compact,142);status=1;pump();assert(!g_audio_transport_stats.sent_142);
+ status=0;now++;pump();assert(g_audio_transport_stats.sent_142==1);
+ compact[3]=7;bt_write(compact,142);pump();
+ assert(g_audio_transport_stats.sent_142==1);
+ bt_control_snapshot(diag);
+ uint32_t short_count,full_count;
+ memcpy(&short_count,diag+46,4);memcpy(&full_count,diag+50,4);
+ assert(diag[45]==0xa1&&short_count==1&&full_count+short_count==g_audio_transport_stats.sent);
+ assert(diag[54]==0xaa);
+#else
+ uint8_t compact[142]{};int8_t pcm[64]{};
+ zero_gate::pack(compact,pcm,1,2,3,false);
+ const auto prev=g_audio_transport_stats.sent;
+ bt_write(compact,142);status=1;pump();assert(g_audio_transport_stats.sent==prev);
+ status=0;now++;pump();assert(g_audio_transport_stats.sent==prev+1);
+ memset(diag,0,sizeof(diag));bt_control_snapshot(diag);
+ for(int i=45;i<55;i++)assert(diag[i]==0);
+#endif
  puts("PASS: saturated native 100/300, controls 200/300, RGB merge, trigger release, retry and starvation recovery");
  puts("PASS: ordered delivery, transient recovery, native retention, bounded retries, stale-head scan, wrap and per-frame policy");
 }
 """
 run('native-continuity',continuity_code)
+run('packet-diagnostics','#define DS5_AUDIO_PACKET_DIAGNOSTICS 1\n'+continuity_code)
 
 
 # Consume actual encoded frames once, in order; never wait for core1.
@@ -1175,6 +1255,8 @@ void critical_section_exit(int*){assert(locked);locked=0;}
 uint32_t now=0;uint32_t get_absolute_time(){return now;}uint32_t to_ms_since_boot(uint32_t x){return x;}
 """+s[s.index('struct SpeakerFrame'):s.index('static uint8_t opus_silence_buf')]+extract(s,'static void publish_speaker_frame(')+'\n'+extract(s,'static bool take_speaker_frame(')+r"""
 bool speaker_enabled=true,speaker_was_enabled=true,reset_stream=false,speaker_filters_reset=false;
+uint8_t opus_silence_buf[2][200]{};
+std::atomic<uint8_t> opus_silence_mask{0};
 bool plug_headset=false,speaker_was_headset=false;
 unsigned audio_buf_pos=0;
 int discards=0;void discard_speaker_queue(){++discards;}
@@ -1210,6 +1292,15 @@ int main(){
  assert(audio_buf_pos==0&&speaker_generation==old+1&&speaker_was_headset);
  publish_speaker_frame(data,old,++seq);assert(!take_speaker_frame(out));
  transition();assert(speaker_generation==old+1);
+ opus_silence_mask=3;reset_stream=true;transition();
+ opus_silence_buf[plug_headset][0]=99;
+ const auto misses=g_speaker_stats.underrun;
+ assert(take_speaker_frame(out)&&out[0]==99&&g_speaker_stats.underrun==misses);
+ assert(!take_speaker_frame(out)&&g_speaker_stats.underrun==misses+1);
+ transition();publish_speaker_frame(data,speaker_generation,++seq);
+ assert(take_speaker_frame(out)&&out[0]==data[0]&&startup_silence==nullptr);
+ transition();take_speaker_frame(nullptr);assert(!take_speaker_frame(out));
+ opus_silence_mask=0;transition();assert(!take_speaker_frame(out));
  assert(!locked);puts("PASS: FIFO, one-shot consumption, capacity, stale skip, generation and timer wrap");
 }
 """)
@@ -1223,7 +1314,7 @@ run('gyro-input-routing',r"""
 #include <cstdint>
 #include <cassert>
 #include <initializer_list>
-struct Config { int gyro_mode=2, gyro_output=0, stick_mouse=1, touch_mouse=1; } cfg;
+struct Config { int gyro_buttons=0, gyro_mode=2, gyro_output=0, stick_mouse=1, touch_mouse=1; } cfg;
 uint64_t gyro_previous_us=0,clock_us=0,last_dt=0;
 bool paused=false;
 bool macro_gyro_paused(){return paused;}
@@ -1231,8 +1322,10 @@ bool macro_motion_capturing(){return false;}
 uint64_t time_us_64(){return clock_us;}
 int mouse_count=0,stick_count=0;
 void gyro_emit_mouse(int,int,const Config&,uint64_t dt){++mouse_count;last_dt=dt;}
-void sample(int horiz){
+void sample(int horiz,int mask=0){
  uint8_t d[63]={};int pitch=0;
+ d[4]=mask&1?30:29;d[5]=mask&2?30:29;
+ d[8]=((mask>>2)&3)|((mask&48)<<2);
  clock_us+=1250;
 """+s[gyro_start:gyro_end]+s[deadzone:stick]+r"""
  ++stick_count;
@@ -1249,6 +1342,14 @@ int main(){
   cfg.gyro_mode=2;sample(500);assert(last_dt==1250);
  }
  assert(mouse_count==8&&stick_count==1);
+ cfg.gyro_output=0;cfg.gyro_mode=8;
+ for(int selected=0;selected<64;++selected){
+  cfg.gyro_buttons=selected;
+  for(int held=0;held<64;++held){
+   int before=stick_count;sample(500,held);
+   assert(stick_count-before==bool(selected&held));
+  }
+ }
 }
 """)
 a=s.index('        const uint32_t audio_started_us');b=s.index('        interrupt_loop();',a)
@@ -1537,6 +1638,12 @@ int main(){
  const uint8_t invalid_highpass[]{2,2,1,60,0xc9,1,3};
  write(invalid_highpass,sizeof(invalid_highpass));
  assert(pico_portal_reply[2]==1&&applies==before&&live.ah_highpass==2&&live.speaker_volume==55);
+ const uint8_t gyro[]{2,0x2f,1,8,0xca,1,45};
+ write(gyro,sizeof(gyro));
+ assert(!pico_portal_reply[2] && live.gyro_mode==8 && live.gyro_buttons==45);
+ const uint8_t badgyro[]{2,0x2f,1,1,0xca,1,64};
+ write(badgyro,sizeof(badgyro));
+ assert(pico_portal_reply[2] && live.gyro_mode==8 && live.gyro_buttons==45);
  puts("PASS: a rejected chunk leaves RAM and LED state unchanged; a valid chunk applies once");
 }
 """)

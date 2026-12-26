@@ -5,6 +5,8 @@
 
 class HapticBassCarrier {
 public:
+    float low_power() const { return low_energy; }
+    float upper_power() const { return upper_energy; }
     bool upper_dominates() const {
         return upper_energy > 1.05f * low_energy;
     }

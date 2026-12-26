@@ -9,6 +9,27 @@ from studio_option_help import option_help
 from studio_settings_ui import StudioSettings
 
 class ProtocolTests(unittest.TestCase):
+    def test_old_firmware_cannot_accept_gyro_group(self):
+        from studio_settings_protocol import GyroButtonsUnsupported
+        client=SettingsClient(None)
+        with patch.object(client,'command',return_value=b'\x66\x04\xff\xca\x01') as call:
+            with self.assertRaises(GyroButtonsUnsupported):
+                client.write_fields(dict(gyro_mode=8,gyro_buttons=5),dict(gyro_mode=1))
+            self.assertEqual(call.call_count,1)
+            self.assertEqual(call.call_args.args[:2],(4,b'\xca'))
+
+    def test_multi_gyro_roundtrip(self):
+        from studio_settings_protocol import encode, validate_changes
+        device=fixture.Device()
+        client=SettingsClient(device,sleep=lambda _:None)
+        keys=('gyro_mode','gyro_buttons')
+        before,missing=client.read_fields([FIELDS[key] for key in keys])
+        self.assertEqual(missing,[])
+        changes=dict(gyro_mode=8,gyro_buttons=37)
+        self.assertEqual(client.write_fields(changes,before),changes)
+        with self.assertRaises(ValueError):encode(FIELDS['gyro_buttons'],64)
+        with self.assertRaises(ValueError):validate_changes({'gyro_mode':1},{'gyro_mode':8})
+
     def test_touchpad_mouse_round_trip_and_reconnect(self):
         device=fixture.Device()
         client=SettingsClient(device,sleep=lambda _:None)
@@ -75,6 +96,19 @@ class UITests(unittest.TestCase):
     setUp=fixture.NativeUITests.setUp
     tearDown=fixture.NativeUITests.tearDown
     editor=fixture.NativeUITests.editor
+    def test_multi_gyro_buttons(self):
+        ui=self.editor();ui.select_category(3)
+        self.assertFalse(ui.enabled_for('gyro_buttons'))
+        ui.select_value('gyro_mode',8)
+        self.assertTrue(ui.enabled_for('gyro_buttons'))
+        bits=ui.field_views['gyro_buttons'][2]
+        self.assertEqual(len(bits),6)
+        for var,index in bits:
+            var.set(index in (0,2,5))
+        self.assertEqual(ui.doc.values['gyro_buttons'],37)
+        ui.select_value('gyro_mode',1)
+        self.assertFalse(ui.enabled_for('gyro_buttons'))
+
     def test_gyro_choice_header_and_options_are_right_aligned(self):
         ui=self.editor();ui.select_category(3)
         control=ui.field_views['gyro_mode'][1][0]

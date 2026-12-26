@@ -109,11 +109,12 @@ inline constexpr auto make_crc32_table() {
 
 inline constexpr auto crc32_lookup_table = make_crc32_table();
 
-inline uint32_t crc32_seeded(const uint8_t *data, size_t size, const uint32_t seed) {
+inline uint32_t crc32_seeded(const uint8_t *data, size_t size, const uint32_t seed,
+                             const uint32_t *table = crc32_lookup_table.data()) {
     uint32_t crc = ~seed;
 
     while (size--) {
-        crc = (crc >> 8) ^ crc32_lookup_table[(crc ^ *data++) & 0xff];
+        crc = (crc >> 8) ^ table[(crc ^ *data++) & 0xff];
     }
 
     return ~crc;
@@ -123,10 +124,11 @@ inline uint32_t crc32(const uint8_t* data, size_t size) {
     return crc32_seeded(data, size, 0xEADA2D49); // 0xA2 seed
 }
 
-inline void fill_output_report_checksum(uint8_t* outputData,size_t len)
+inline void fill_output_report_checksum(uint8_t* outputData, size_t len,
+                                        const uint32_t *table = crc32_lookup_table.data())
 {
     if (outputData == nullptr || len < 4) return;
-    uint32_t crc = crc32(outputData, len - 4);
+    uint32_t crc = crc32_seeded(outputData, len - 4, 0xEADA2D49, table);
     outputData[len - 4] = (crc >> 0) & 0xFF;
     outputData[len - 3] = (crc >> 8) & 0xFF;
     outputData[len - 2] = (crc >> 16) & 0xFF;

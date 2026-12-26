@@ -37,6 +37,7 @@
 #include "pico/util/queue.h"
 #include "config.h"
 #include "state_mgr.h"
+#include "zero_gate.h"
 #include "usb.h"
 #include "wake.h"
 
@@ -132,12 +133,20 @@ static SpeakerStats g_speaker_stats;
 critical_section_t opus_cs;
 // Protected by opus_cs. Only core0 changes the generation; core1 tags results.
 static uint32_t speaker_generation = 1;
+static const uint8_t *startup_silence = nullptr;
 // All result queue access, including reset, is protected by opus_cs.
 static uint8_t opus_silence_buf[2][speaker_payload_size]{};
 static std::atomic<uint8_t> opus_silence_mask{0};
 static bool speaker_was_enabled = true;
 static bool speaker_filters_reset = false;
 static std::atomic<bool> audio_link_active{false};
+static std::atomic<bool> worker_pending{false};
+
+static inline void notify_audio_worker() {
+    worker_pending.store(true, std::memory_order_release);
+    __dsb();
+    __sev();
+}
 // 0=running, 1=request, 2=prepared (cancellable), 3=committed.
 static std::atomic<uint8_t> audio_stop_state{0};
 static std::atomic<bool> audio_worker_failed{false};
@@ -303,6 +312,7 @@ struct mic_decode_element {
     uint16_t len;
 };
 
+
 uint8_t audio_diagnostic_route() {
 #if DISABLE_SPEAKER_PROC
     return 0;
@@ -444,26 +454,36 @@ static bool take_speaker_frame(uint8_t *data) {
     bool found = false;
     critical_section_enter_blocking(&opus_cs);
     const uint32_t now = to_ms_since_boot(get_absolute_time());
+    if (opus_count) startup_silence = nullptr;
     while (opus_count) {
         const auto &frame = opus_frames[opus_head];
         opus_head ^= 1;
         --opus_count;
         if (now - frame.encoded_ms >= 25) { ++g_speaker_stats.stale; continue; }
-        memcpy(data, frame.data, sizeof(frame.data));
+        if (data) memcpy(data, frame.data, sizeof(frame.data));
         ++g_speaker_stats.consumed;
         g_speaker_stats.last_sequence = frame.sequence;
         found = true;
         break;
     }
-    if (!found) ++g_speaker_stats.underrun;
+    if (data && !found && startup_silence) {
+        memcpy(data, startup_silence, sizeof(opus_frames[0].data));
+        found = true;
+    }
+    startup_silence = nullptr;
+    if (data && !found) ++g_speaker_stats.underrun;
     critical_section_exit(&opus_cs);
     return found;
 }
 
 void __not_in_flash_func(audio_loop)() {
     audio_rear_sync();
+    if (bt_input_stale()) {
+        if (tud_audio_available()) tud_audio_clear_ep_out_ff();
+        return;
+    }
     const bool connected = bt_is_ready();
-    if (audio_link_active.exchange(connected, std::memory_order_relaxed) != connected) __sev();
+    if (audio_link_active.exchange(connected, std::memory_order_release) != connected) __sev();
     static bool was_connected = false;
     static uint audio_buf_pos = 0;
     static int8_t haptic_buf[SAMPLE_SIZE];
@@ -473,6 +493,7 @@ void __not_in_flash_func(audio_loop)() {
     static uint usb_remainder_bytes = 0;
     static uint8_t previous_mode = 0xff;
     static bool native_pcm_started = false;
+    static zero_gate::Gate gate;
     const uint8_t mode = get_config().auto_haptics_enable;
     const bool link_changed = connected != was_connected;
     const bool reset_stream = stream_reset_requested != StreamReset::None || link_changed ||
@@ -482,6 +503,7 @@ void __not_in_flash_func(audio_loop)() {
     previous_mode = mode;
     stream_reset_requested = StreamReset::None;
     if (reset_stream) {
+        gate = {};
         bt_discard_audio();
         speaker_filters_reset = true;
         was_connected = connected;
@@ -512,6 +534,10 @@ void __not_in_flash_func(audio_loop)() {
         critical_section_enter_blocking(&opus_cs);
         ++speaker_generation;
         opus_head = opus_count = 0;
+        const unsigned route = plug_headset ? 1u : 0u;
+        startup_silence = speaker_enabled &&
+            (opus_silence_mask.load(std::memory_order_acquire) & (1u << route))
+            ? opus_silence_buf[route] : nullptr;
         ++g_speaker_stats.resets;
         critical_section_exit(&opus_cs);
         discard_speaker_queue();
@@ -868,7 +894,7 @@ void __not_in_flash_func(audio_loop)() {
         }
  #if !DISABLE_SPEAKER_PROC
         if (speaker_enabled) {
-        speaker_block_muted &= speaker_pcm_muted;
+        speaker_block_muted &= speaker_pcm_muted || (!chiming && !zero_gate::active(a0) && !zero_gate::active(a1));
         float spk_l_out = raw[i * actual_ch] / 32768.0f * spk_gain;
         float spk_r_out = raw[i * actual_ch + 1] / 32768.0f * spk_gain;
         if (chiming) {
@@ -882,6 +908,7 @@ void __not_in_flash_func(audio_loop)() {
         if (audio_buf_pos == 512 * 2) {
             publish_speaker_block(speaker_generation, plug_headset ? 2 : 1,
                                   speaker_block_muted);
+            notify_audio_worker();
             audio_buf_pos = 0;
             speaker_block_muted = true;
         }
@@ -1010,9 +1037,11 @@ void __not_in_flash_func(audio_loop)() {
             if (front_texture) {
                 const bool upper_dominates = bass_carrier.upper_dominates();
                 blend_l = texture_l.update(use_env_l, genv_l,
-                    split_on ? envlo_l : 0.0f, split_on ? envhi_l : 0.0f, upper_dominates);
+                    split_on ? envlo_l : 0.0f, split_on ? envhi_l : 0.0f, upper_dominates,
+                    fl, bass_carrier.low_power(), bass_carrier.upper_power());
                 blend_r = texture_r.update(use_env_r, genv_r,
-                    split_on ? envlo_r : 0.0f, split_on ? envhi_r : 0.0f, upper_dominates);
+                    split_on ? envlo_r : 0.0f, split_on ? envhi_r : 0.0f, upper_dominates,
+                    fr, bass_carrier.low_power(), bass_carrier.upper_power());
                 blend_l = texture_l.steer_onset(blend_l, texture_r);
                 blend_r = texture_r.steer_onset(blend_r, texture_l);
             }
@@ -1033,8 +1062,8 @@ void __not_in_flash_func(audio_loop)() {
                 const auto body = [](float excess, float drive) {
                     return excess * std::clamp((.90f - drive) * (1.0f / .15f), 0.0f, 1.0f);
                 };
-                if (blend_l > .40f) carrier_l += body(blend_l - .40f, genv_l * auto_gain) * carrier;
-                if (blend_r > .40f) carrier_r += body(blend_r - .40f, genv_r * auto_gain) * carrier;
+                if (blend_l > .14f) carrier_l += body(texture_l.body_weight(blend_l), genv_l * auto_gain) * carrier;
+                if (blend_r > .14f) carrier_r += body(texture_r.body_weight(blend_r), genv_r * auto_gain) * carrier;
             }
             float al = genv_l * carrier_l * auto_gain;
             float ar = genv_r * carrier_r * auto_gain;
@@ -1132,6 +1161,10 @@ void __not_in_flash_func(audio_loop)() {
       if (v > g_oled_ah_output_peak) g_oled_ah_output_peak = v;
       }
 
+    const bool front_active = zero_gate::active(p01);
+    const bool speaker_activity = speaker_enabled && (chiming || (spk_gain != 0.0f && front_active));
+    gate.observe(nframes, front_active || zero_gate::active(rear_left) || zero_gate::active(rear_right),
+                 speaker_activity, mute_for_mode, chiming);
     // 3. 48kHz -> 3kHz 重采样
     static WDL_ResampleSample out_buf[SAMPLE_SIZE]; // 64 floats = 32帧 × 2ch
     const int out_frames = resampler.ResampleOut(out_buf, nframes, nframes / 4, OUTPUT_CHANNELS);
@@ -1167,55 +1200,83 @@ void __not_in_flash_func(audio_loop)() {
                 bt_write(control, sizeof(control));
             }
         }
-        uint8_t pkt[REPORT_SIZE]{};
-        pkt[0] = REPORT_ID;
-        pkt[1] = reportSeqCounter << 4;
-        reportSeqCounter = (reportSeqCounter + 1) & 0x0F;
-        pkt[2] = 0x11 | 0 << 6 | 1 << 7;
-        pkt[3] = 7;
-        // bit0 enables controller mic streaming. Gate it on the host actually
-        // opening the mic IN interface (set_mic_active from tud_audio_set_itf_cb)
-        // AND on the user not disabling the mic (config.disable_mic), so the
-        // DualSense only streams mic audio -- and core1 only decodes it -- while
-        // an app is recording. Other bits (speaker/haptics) stay enabled.
-        pkt[4] = audio_mic_active() ? 0b11111111 : 0b11111110;
-        const auto buf_len = cfg.audio_buffer_length;
-        pkt[5] = buf_len;
-        pkt[6] = buf_len;
-        pkt[7] = buf_len;
-        pkt[8] = buf_len; // 这 4 个字节的作用未知，调整没有效果
-        pkt[9] = buf_len; // audio buffer length 只有调整这个字节生效。
-        pkt[10] = packetCounter++;
-        // Native audio carries no cached controller state; host/synth use 0x31.
-        const unsigned state_size = auto_mode == 0 ? 0 : 65;
-        if (state_size) {
-            pkt[11] = 0x90;
-            pkt[12] = 63;
-            state_set(pkt + 13, 63);
-        }
-        const unsigned haptic_tag = 11 + state_size;
-        pkt[haptic_tag] = 0x92;
-        pkt[haptic_tag + 1] = SAMPLE_SIZE;
-        memcpy(pkt + haptic_tag + 2, haptic_buf, SAMPLE_SIZE);
+        const auto output = gate.packet(packet_peak_l || packet_peak_r);
+        if (output != zero_gate::Output::Full) {
 #if !DISABLE_SPEAKER_PROC
-        // Speaker Audio Data -- omitted entirely when the user disables the
-        // speaker/headset (config.disable_speaker), so the controller's speaker
-        // amp isn't driven (mirrors the Pico W no-speaker report).
-        if (speaker_enabled) {
-            const unsigned speaker_tag = haptic_tag + 2 + SAMPLE_SIZE;
-            pkt[speaker_tag] = plug_headset ? 0x96 : 0x93;
-            pkt[speaker_tag + 1] = speaker_payload_size;
-            auto *payload = pkt + speaker_tag + 2;
-            if (!take_speaker_frame(payload)) {
-                const unsigned route = plug_headset ? 1 : 0;
-                if (opus_silence_mask.load(std::memory_order_acquire) & (1u << route))
-                    memcpy(payload, opus_silence_buf[route], speaker_payload_size);
-                else { pkt[speaker_tag] = 0; pkt[speaker_tag + 1] = 0; }
+            // Drain cached silence without reporting an underrun or replaying it on resume.
+            if (speaker_enabled) take_speaker_frame(nullptr);
+#endif
+            if (auto_mode != 0) {
+                // The full state and PCM payload cannot share a 142-byte report.
+                uint8_t control[78]{};
+                if (state_prepare_report(control + 3, false)) {
+                    control[0] = 0x31;
+                    control[1] = reportSeqCounter << 4;
+                    reportSeqCounter = (reportSeqCounter + 1) & 0x0f;
+                    control[2] = 0x10;
+                    bt_write(control, sizeof(control));
+                }
             }
-        }
+            if (output == zero_gate::Output::Haptics) {
+                uint8_t short_packet[zero_gate::short_size]{};
+                zero_gate::pack(short_packet, haptic_buf, reportSeqCounter, packetCounter++,
+                                cfg.audio_buffer_length, audio_mic_active());
+                reportSeqCounter = (reportSeqCounter + 1) & 0x0f;
+                bt_write(short_packet, sizeof(short_packet));
+            } else {
+                native_pcm_started = false;
+            }
+        } else {
+            uint8_t pkt[REPORT_SIZE]{};
+            pkt[0] = REPORT_ID;
+            pkt[1] = reportSeqCounter << 4;
+            reportSeqCounter = (reportSeqCounter + 1) & 0x0F;
+            pkt[2] = 0x11 | 0 << 6 | 1 << 7;
+            pkt[3] = 7;
+            // bit0 enables controller mic streaming. Gate it on the host actually
+            // opening the mic IN interface (set_mic_active from tud_audio_set_itf_cb)
+            // AND on the user not disabling the mic (config.disable_mic), so the
+            // DualSense only streams mic audio -- and core1 only decodes it -- while
+            // an app is recording. Other bits (speaker/haptics) stay enabled.
+            pkt[4] = audio_mic_active() ? 0b11111111 : 0b11111110;
+            const auto buf_len = cfg.audio_buffer_length;
+            pkt[5] = buf_len;
+            pkt[6] = buf_len;
+            pkt[7] = buf_len;
+            pkt[8] = buf_len; // 这 4 个字节的作用未知，调整没有效果
+            pkt[9] = buf_len; // audio buffer length 只有调整这个字节生效。
+            pkt[10] = packetCounter++;
+            // Native audio carries no cached controller state; host/synth use 0x31.
+            const unsigned state_size = auto_mode == 0 ? 0 : 65;
+            if (state_size) {
+                pkt[11] = 0x90;
+                pkt[12] = 63;
+                state_set(pkt + 13, 63);
+            }
+            const unsigned haptic_tag = 11 + state_size;
+            pkt[haptic_tag] = 0x92;
+            pkt[haptic_tag + 1] = SAMPLE_SIZE;
+            memcpy(pkt + haptic_tag + 2, haptic_buf, SAMPLE_SIZE);
+#if !DISABLE_SPEAKER_PROC
+            // Speaker Audio Data -- omitted entirely when the user disables the
+            // speaker/headset (config.disable_speaker), so the controller's speaker
+            // amp isn't driven (mirrors the Pico W no-speaker report).
+            if (speaker_enabled) {
+                const unsigned speaker_tag = haptic_tag + 2 + SAMPLE_SIZE;
+                pkt[speaker_tag] = plug_headset ? 0x96 : 0x93;
+                pkt[speaker_tag + 1] = speaker_payload_size;
+                auto *payload = pkt + speaker_tag + 2;
+                if (!take_speaker_frame(payload)) {
+                    const unsigned route = plug_headset ? 1 : 0;
+                    if (opus_silence_mask.load(std::memory_order_acquire) & (1u << route))
+                        memcpy(payload, opus_silence_buf[route], speaker_payload_size);
+                    else { pkt[speaker_tag] = 0; pkt[speaker_tag + 1] = 0; }
+                }
+            }
 #endif
 
-        bt_write(pkt, sizeof(pkt));
+            bt_write(pkt, sizeof(pkt));
+        }
         // Publish the two peaks together so HID cannot observe different packets.
         haptic_packet_peaks.store(0x10000u | (uint32_t(packet_peak_r) << 8) | packet_peak_l,
                                   std::memory_order_relaxed);
@@ -1399,22 +1460,28 @@ void __not_in_flash_func(core1_entry)() {
         printf("[Audio] OpusDecoder create failed\n");
     }
 
+    bool draining = false;
     while (true) {
         uint8_t requested = 1;
-        if (audio_stop_state.compare_exchange_strong(requested, 2)) {
+        if (audio_stop_state.load(std::memory_order_acquire) == 1 &&
+            audio_stop_state.compare_exchange_strong(requested, 2)) {
             while (audio_stop_state.load(std::memory_order_acquire) == 2) __wfe();
             if (audio_stop_state.load(std::memory_order_acquire) == 3)
                 while (true) __wfe();
         }
-        if (!audio_link_active.load(std::memory_order_relaxed)) {
+        if (!audio_link_active.load(std::memory_order_acquire)) {
             __wfe();
             continue;
         }
+        if (!draining && !worker_pending.load(std::memory_order_acquire)) {
+            __wfe();
+            continue;
+        }
+        // Clear before draining so a concurrent publication remains visible.
+        worker_pending.exchange(false, std::memory_order_acquire);
         speaker_proc();
         mic_proc();
-        // Queue publication/stop/link changes issue SEV. A notification that
-        // races with this check remains pending, so no fixed wake latency is added.
-        if (queue_is_empty(&audio_fifo) && queue_is_empty(&mic_fifo)) __wfe();
+        draining = !queue_is_empty(&audio_fifo) || !queue_is_empty(&mic_fifo);
     }
 }
 
@@ -1429,5 +1496,5 @@ void __not_in_flash_func(mic_add_queue)(uint8_t *data, uint16_t len) {
     if (queue_is_full(&mic_fifo)) {
         queue_try_remove(&mic_fifo, NULL);
     }
-    queue_try_add(&mic_fifo, &mic_packet);
+    if (queue_try_add(&mic_fifo, &mic_packet)) notify_audio_worker();
 }

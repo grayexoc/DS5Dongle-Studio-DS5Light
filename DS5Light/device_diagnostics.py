@@ -13,8 +13,9 @@ import struct
 import time
 
 from studio_settings_protocol import SettingsClient
-from studio_slots import _DEVICE_LOCK
+from studio_slots import _DEVICE_LOCK, profile_matches_revision
 
+ROUTE_CHANGED = '오디오 경로가 변경됐습니다. 다시 검사하세요.'
 CONTROL_BYTES = ('flags0', 'flags1', 'right_rumble', 'left_rumble',
                  'mute_power', 'motor_reduction', 'flags2', 'haptic_filter')
 COUNTERS = ('sent', 'overflow', 'expired', 'retry_expired', 'retry_exhausted',
@@ -218,7 +219,7 @@ def collect_snapshot(device, identity, audio_stats=None, cancel=lambda: False):
     try:
         firmware = client.metadata(5)
         report['firmware'] = firmware.hex()
-        report['profile'] = client.profile()
+        report['profile'] = client.profile(include_revision=True)
         report['status'] = decode_status(tagged_command(client, 0x1e, 0), firmware)
     except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
         report['diagnostic_error'] = str(exc)
@@ -248,7 +249,64 @@ def collect_snapshot(device, identity, audio_stats=None, cancel=lambda: False):
     return report
 
 
-def finish_speaker_measurement(device, report, max_elapsed_ms, cancel):
+def speaker_checkpoint(device, cancel):
+    client = SettingsClient(device, cancel=cancel)
+    return (decode_status(tagged_command(client, 0x1e, 0)),
+            decode_speaker_counters(tagged_command(client, 0x1e, 2)),
+            decode_usb_playback(tagged_command(client, 0x1e, 3)))
+
+
+def speaker_increment(current, previous, elapsed_ms):
+    delta = (current - previous) & 0xffffffff
+    # Allow one event per USB millisecond plus skew between diagnostic pages.
+    if delta > elapsed_ms + 100:
+        raise ValueError('Invalid speaker counter interval')
+    return delta
+
+
+def buffer_advice(report, checkpoints, client):
+    from studio_fields import FIELDS
+    initial = report['usb_playback']
+    settings = report.get('speaker_settings')
+    if not initial.get('known') or not report['status']['ready'] or len(checkpoints) != 3:
+        return
+    first = report['status']
+    previous = first
+    counters = report['speaker_counters']
+    increments = []
+    for status, counts, playback in checkpoints:
+        if (not status['ready'] or not playback['known'] or not playback['active']
+                or not status.get('audio_stream') or speaker_reasons(status, settings or {})
+                or status.get('output_route') not in ('speaker', 'headset')
+                or any(status.get(k) != first.get(k) for k in ('output_route','usb_mode','auto_haptics','channels'))
+                or any(playback.get(k) != initial.get(k) for k in ('config_revision','rear_link_epoch'))
+                or playback['generation'] != checkpoints[0][2]['generation']
+                or (initial['active'] and playback['generation'] != initial['generation'])):
+            return
+        elapsed = (status['uptime_ms'] - previous['uptime_ms']) & 0xffffffff
+        blocks = (status['usb_audio_blocks'] - previous['usb_audio_blocks']) & 0xffffffff
+        if not 0 < elapsed <= 3500 or not 0 < blocks <= elapsed * 2 + 100:
+            return
+        if increments and (elapsed < 1000 or blocks < elapsed * 0.9):
+            return
+        try:
+            increments.append(speaker_increment(counts['underrun'], counters['underrun'], elapsed))
+        except ValueError:
+            return
+        previous, counters = status, counts
+    report['buffer_underruns'] = increments
+    if not settings:
+        return
+    if increments[1] and increments[2]:
+        report['buffer_hint'] = '재생 중 버퍼 부족이 반복됐습니다.'
+        size = client.read_one(FIELDS['audio_buffer_length'])
+        if 16 <= size < 64:
+            report['buffer_hint'] = '재생 중 버퍼 부족이 반복됐습니다. 버퍼 64로 다시 검사하세요.'
+    elif increments[0] and not any(increments[1:]):
+        report['buffer_hint'] = '검사 초반에만 버퍼가 부족했습니다.'
+
+
+def finish_speaker_measurement(device, report, max_elapsed_ms, cancel, checkpoints=()):
     client = SettingsClient(device, cancel=cancel)
     before = report['speaker_counters']
     status = report['status']
@@ -259,9 +317,29 @@ def finish_speaker_measurement(device, report, max_elapsed_ms, cancel):
             or final['auto_haptics'] != status['auto_haptics']
             or final['usb_mode'] != status['usb_mode'] or final['channels'] != status['channels']
             or elapsed_ms <= 0 or elapsed_ms > max_elapsed_ms):
-        raise RuntimeError('오디오 경로가 변경됐습니다. 다시 검사하세요.')
-    report['speaker_delta'] = {key: (after[key] - before[key]) & 0xffffffff for key in before}
+        raise RuntimeError(ROUTE_CHANGED)
+    initial = report.get('usb_playback', {})
+    playback = None
+    profile = report.get('profile', {})
+    if initial.get('known'):
+        if 'config_token' in profile and not profile_matches_revision(profile, initial['config_revision']):
+            raise RuntimeError(ROUTE_CHANGED)
+        playback = decode_usb_playback(tagged_command(client, 0x1e, 3))
+        keys = ('config_revision', 'rear_link_epoch', 'generation', 'active')
+        for sample in [*(point[2] for point in checkpoints), playback]:
+            if not sample.get('known') or any(sample.get(k) != initial.get(k) for k in keys):
+                raise RuntimeError(ROUTE_CHANGED)
+    elif status.get('usb_playback_diagnostics') and not initial:
+        raise RuntimeError('상태 조회 실패')
+    elif profile and client.profile(include_revision=True) != profile:
+        raise RuntimeError(ROUTE_CHANGED)
+    report['speaker_delta'] = {key: speaker_increment(after[key], before[key], elapsed_ms) for key in before}
     report['speaker_interval_ms'] = elapsed_ms
+    if playback and len(checkpoints) == 2 and 'usb_audio_blocks' in status and 'usb_audio_blocks' in final:
+        try:
+            buffer_advice(report, [*checkpoints, (final, after, playback)], client)
+        except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
+            report.setdefault('page_errors', {})['buffer'] = str(exc)
     report['speaker_counters'] = after
     if all(key in page for page in (status, final) for key in ('usb_audio_blocks','rear_left_peak','rear_right_peak')):
         report['audio_observation'] = dict(
@@ -303,7 +381,12 @@ def speaker_settings(client, route=None):
         keys.extend(('speaker_volume', 'speaker_gain'))
     if route == 'headset':
         keys.append('headset_volume')
-    values = {key: client.read_one(FIELDS[key]) for key in keys}
+    if route is None:
+        values = {key: client.read_one(FIELDS[key]) for key in keys}
+    else:
+        values, missing = client.read_fields([FIELDS[key] for key in keys])
+        if missing or any(key not in values for key in keys):
+            raise RuntimeError('상태 조회 실패')
     if route is None and not values['speaker_volume'] and not values['disable_speaker']:
         values['headset_volume'] = client.read_one(FIELDS['headset_volume'])
     return values

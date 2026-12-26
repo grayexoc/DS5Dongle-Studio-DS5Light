@@ -414,6 +414,7 @@ struct __attribute__((packed)) Config_body {
     uint8_t usb_gamepad_mode;       // 0 DualSense, 1 XInput
     uint8_t rumble_mode;           // 0 host, 1 classic V1, 2 improved V2
     uint8_t ah_highpass;            // 0 off, 1 = 15 Hz, 2 = 25 Hz
+    uint8_t gyro_buttons;           // Mode 8: L2, R2, L1, R1, L3, R3
 };
 
 // Stage-2 output buttons. Values are PERSISTED in every profile and slot, so

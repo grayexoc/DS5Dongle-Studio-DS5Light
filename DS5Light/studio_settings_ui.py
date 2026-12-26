@@ -342,6 +342,7 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
             return values.get('auto_haptics_enable')==mode and not values.get('disable_speaker',0)
         if key in ('r2t_on_press','r2t_strength','r2t_frequency'):return values.get('r2t_mode',0) in (1,2,3)
         if key in ('ah_low_gain','ah_high_gain'):return 30<=values.get('ah_xover_hz',0)<=200
+        if key=='gyro_buttons':return key in values and values.get('gyro_mode')==8
         if key.startswith('gyro_') and key not in ('gyro_mode','gyro_output') and not values.get('gyro_mode',0):return False
         mouse=values.get('gyro_output',0)>=1
         natural=mouse and values.get('gyro_sens_mode',0)==1
@@ -598,7 +599,10 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
                 note=tk.Label(box,text=ui_text(_ui_tr('스피커 끄기 권장'),'Speaker off recommended'),bg=CARD,fg=GOLD,font=(_ui_tr('맑은 고딕'),8))
                 self.speaker_recommendations.append(note)
         elif f[4]=='select':
-            opts=options(f);mapping={str(v):k for k,v in opts};var.set(dict(opts).get(value,_ui_tr('밝기 선택') if key=='player_led_bright' and value==3 else _ui_tr('미지원') if value is None else str(value)))
+            opts=options(f)
+            if key=='gyro_mode' and 'gyro_buttons' not in self.doc.values:
+                opts=[entry for entry in opts if entry[0]!=8]
+            mapping={str(v):k for k,v in opts};var.set(dict(opts).get(value,_ui_tr('밝기 선택') if key=='player_led_bright' and value==3 else _ui_tr('미지원') if value is None else str(value)))
             if key=='gyro_mode':
                 control=ControllerChoice(parent,textvariable=var,values=list(mapping),compact=True,justify='right',state='readonly' if valid and not self.busy else 'disabled')
                 control.grid(row=row,column=1,sticky='ew',pady=6)
@@ -608,7 +612,9 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
         elif f[4]=='bits':
             box=tk.Frame(parent,bg=CARD);box.grid(row=row,column=1,sticky='e')
             for index,name in enumerate(f[5]):
-                bv=tk.BooleanVar(value=bool((int(value or 0))&(1<<index)));control=CircleCheck(box,text=('X' if index==0 else 'Y'),variable=bv,command=lambda:None,background=CARD);control.pack(side='left',padx=(8,0));control.set_enabled(valid and not self.busy)
+                bv=tk.BooleanVar(value=bool((int(value or 0))&(1<<index)));control=CircleCheck(box,text=name if key=='gyro_buttons' else ('X' if index==0 else 'Y'),variable=bv,command=lambda:None,background=CARD)
+                control.grid(row=index//3,column=index%3,sticky='w',padx=(8,0),pady=2)
+                control.set_enabled(valid and not self.busy)
                 widget_trace(control,bv,lambda *_,k=key,v=bv,i=index:self.changed(k,(int(self.doc.values.get(k,0))&~(1<<i))|((1<<i) if v.get() else 0)))
                 controls.append(control);bits.append((bv,index))
         else:

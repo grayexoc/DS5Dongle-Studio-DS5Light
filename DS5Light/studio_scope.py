@@ -19,7 +19,7 @@ RUMBLE_FIELDS=frozenset(('rumble_gain','rumble_release'))
 USB_MODE_FIELDS=frozenset(('usb_gamepad_mode',))
 RUMBLE_MODE_FIELDS=frozenset(('rumble_mode',))
 EDGE_SERIAL_FIELDS=frozenset(('disable_usb_sn',))
-OPTIONAL_FIELDS={'ah_highpass'} | LIGHTBAR_FIELDS | RUMBLE_FIELDS | USB_MODE_FIELDS | RUMBLE_MODE_FIELDS | EDGE_SERIAL_FIELDS
+OPTIONAL_FIELDS={'ah_highpass','gyro_buttons'} | LIGHTBAR_FIELDS | RUMBLE_FIELDS | USB_MODE_FIELDS | RUMBLE_MODE_FIELDS | EDGE_SERIAL_FIELDS
 SUPPORTED_CONFIGS=(19,20,21,22)
 def config_version(values):
     if USB_MODE_FIELDS.issubset(values):return 22

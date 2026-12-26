@@ -24,7 +24,7 @@ class GyroCalibration:
         ready=(bool(self.path) and self.loaded and self.write_ready and not self.uncertain and
                not self.busy and not self.external_stale and self.app.studio.controller_connected is not False)
         output=applied.get('gyro_output',0)
-        gyro_on=bool(applied.get('gyro_mode',0))
+        gyro_on=bool(applied.get('gyro_mode',0)) and (applied.get('gyro_mode')!=8 or bool(applied.get('gyro_buttons')))
         return (ready and gyro_on and output in (1,2),
                 ready and (output==2 or (output==1 and gyro_on and applied.get('gyro_sens_mode')==1)))
 

@@ -8,7 +8,7 @@ from studio_scope import EDITABLE
 # Custom effect records are excluded, so their enable flags must be excluded too.
 FIELDS = {key: field for key, field in EDITABLE.items() if not key.startswith('ce_')}
 from studio_scope import LIGHTBAR_FIELDS,RUMBLE_FIELDS,USB_MODE_FIELDS,RUMBLE_MODE_FIELDS,OPTIONAL_FIELDS,TOUCH_MOUSE_FIELDS,config_version
-from studio_settings_protocol import EDGE_SERIAL_STORAGE_FIELD,EdgeSerialUnsupported,USBModeUnsupported,RumbleModeUnsupported,TouchMouseUnsupported,HapticHighpassUnsupported,checked_save_profile,encode,validate_changes
+from studio_settings_protocol import EDGE_SERIAL_STORAGE_FIELD,EdgeSerialUnsupported,USBModeUnsupported,RumbleModeUnsupported,TouchMouseUnsupported,HapticHighpassUnsupported,GyroButtonsUnsupported,checked_save_profile,encode,validate_changes
 from studio_records import effect_states,macro_records
 
 
@@ -48,7 +48,7 @@ _SLOT_DEFAULTS = {
     'player_led_mode': 0, 'player_led_bright': 0, 'enable_wake': 0,
     'rumble_gain': 100, 'rumble_release': 0, 'rumble_mode': 0, 'haptics_aa': 1, 'trigger_reduce': 0,
     'r2t_mode': 0, 'r2t_on_press': 0, 'r2t_strength': 100, 'r2t_frequency': 60,
-    'synth_force': 0, 'gyro_mode': 0, 'gyro_sens': 50, 'gyro_axis': 0,
+    'synth_force': 0, 'gyro_mode': 0, 'gyro_buttons': 0, 'gyro_sens': 50, 'gyro_axis': 0,
     'gyro_invert': 0, 'gyro_sens_y': 0, 'gyro_output': 0, 'flick_angle': 90,
     'flick_counts_360': 6500, 'gyro_sens_mode': 1, 'gyro_natural_x10': 10,
     'gyro_natural_y_x10': 0, 'gyro_scale_trim_x100': 100, 'rstick_invert': 0,
@@ -86,6 +86,8 @@ def backup_all(client,progress=lambda text:None,*,indices=None):
     available={k:f for k,f in FIELDS.items() if (lightbar or k not in LIGHTBAR_FIELDS) and (rumble or k not in RUMBLE_FIELDS)}
     try:client.read_one(FIELDS['usb_gamepad_mode'])
     except USBModeUnsupported:available.pop('usb_gamepad_mode',None)
+    try:client.read_one(FIELDS['gyro_buttons'])
+    except GyroButtonsUnsupported:available.pop('gyro_buttons',None)
     try:client.read_one(FIELDS['ah_highpass'])
     except HapticHighpassUnsupported:available.pop('ah_highpass',None)
     try:client.read_one(FIELDS['rumble_mode'])
@@ -162,6 +164,12 @@ def restore_all(client,rows,macros,progress=lambda text:None,*,recovery_path):
     if set(missing)-OPTIONAL_FIELDS-TOUCH_MOUSE_FIELDS:raise RuntimeError(_ui_tr('현재 설정을 완전히 읽지 못해 복원을 시작하지 않습니다.'))
     if any(TOUCH_MOUSE_FIELDS.intersection(row['fields']).difference(original) for row in rows):
         raise RuntimeError(_ui_tr('복원 대상에서 터치패드 마우스 설정을 읽지 못했습니다.'))
+    if 'gyro_buttons' in original:
+        rows=[dict(row,fields={'gyro_buttons':0,**row['fields']}) for row in rows]
+    elif any(row['fields'].get('gyro_mode')==8 or row['fields'].get('gyro_buttons',0) for row in rows):
+        raise GyroButtonsUnsupported(_ui_tr('다중 버튼을 지원하는 펌웨어가 필요합니다.'))
+    else:
+        rows=[dict(row,fields={k:v for k,v in row['fields'].items() if k!='gyro_buttons'}) for row in rows]
     if 'ah_highpass' in original:
         rows=[dict(row,fields={'ah_highpass':0,**row['fields']}) for row in rows]
     elif any(row['fields'].get('ah_highpass',0) for row in rows):

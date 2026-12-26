@@ -1108,6 +1108,11 @@ static inline void __not_in_flash_func(apply_gyro_stick)(uint8_t *d) {
     //   4 = always on, touching the touchpad PAUSES gyro (ratchet: re-center like
     //       lifting a mouse)
     const bool touch = !(d[32] & 0x80);            // touchpad finger 1 down
+    if (cfg.gyro_mode == 8) {
+        const uint8_t held = (d[4] >= 30 ? 1 : 0) | (d[5] >= 30 ? 2 : 0) |
+                             ((d[8] & 3) << 2) | ((d[8] & 0xc0) >> 2);
+        if (!(held & cfg.gyro_buttons)) return;
+    }
     if (cfg.gyro_mode == 1 && d[4] < 30) return;                 // L2 held (aim)
     if (cfg.gyro_mode == 3 && !touch)    return;
     if (cfg.gyro_mode == 4 && touch)     return;

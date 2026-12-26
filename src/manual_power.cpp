@@ -1,6 +1,7 @@
 // Button-only dormant standby; flush failed slot activation before shutdown.
 #include "manual_power.h"
 #include "bt.h"
+#include "wake.h"
 #include "audio.h"
 #include "config.h"
 #include "oled_status.h"
@@ -28,6 +29,10 @@
 namespace {
 constexpr uint kWakeButton = 17; // OLED KEY1: active low
 constexpr uint32_t kResumeMagic = 0x4d505752;
+constexpr uint32_t kRecoveryMagic = 0x4c524331;
+bool recovery_used = false;
+bool tracking_ready = false;
+uint32_t ready_since = 0;
 constexpr uint32_t kSearchWindowMs = 30000;
 constexpr uint32_t kSlotTag = 0x534c0000;
 constexpr uint32_t kSlotCheck = 0x7195a3ce;
@@ -41,6 +46,8 @@ enum class PowerState { Searching, Connecting, Ready, Stopping };
 PowerState power_state = PowerState::Searching;
 uint32_t state_started_ms = 0;
 bool disconnect_requested = false;
+uint8_t setup_retries = 0;
+uint32_t setup_retry_ms = 0;
 ManualPowerState request_state = ManualPowerState::Idle;
 ManualPowerError request_error = ManualPowerError::None;
 bool waiting_host_reply = false;
@@ -111,6 +118,35 @@ static void __no_inline_not_in_flash_func(dormant_wait_with_bootsel)() {
 }
 #endif
 
+void remember_active_slot() {
+    uint8_t slot = 0xFF;
+    uint32_t fingerprint = 0;
+    if (active_profile_resume_state(slot, fingerprint)) {
+        watchdog_hw->scratch[1] = kSlotTag | slot;
+        watchdog_hw->scratch[2] = fingerprint;
+        watchdog_hw->scratch[3] = (kSlotTag | slot) ^ fingerprint ^ kSlotCheck;
+    } else {
+        watchdog_hw->scratch[1] = 0;
+        watchdog_hw->scratch[2] = 0;
+        watchdog_hw->scratch[3] = 0;
+    }
+}
+
+void recover_link(uint32_t now) {
+    if (recovery_used || config_activation_save_pending()) return;
+    if (!audio_prepare_sleep()) {
+        state_started_ms = now;
+        return;
+    }
+    bt_rollback_pending_pairing();
+    remember_active_slot();
+    usb_cancel_reconnect();
+    usb_detach();
+    watchdog_hw->scratch[0] = kRecoveryMagic;
+    watchdog_reboot(0, 0, 10);
+    while (true) tight_loop_contents();
+}
+
 void enter_dormant() {
     // Never tear down USB/radio while waiting indefinitely for a held button.
     static bool released = false;
@@ -137,17 +173,7 @@ void enter_dormant() {
 #endif
         return;
     }
-    uint8_t slot = 0xFF;
-    uint32_t fingerprint = 0;
-    if (active_profile_resume_state(slot, fingerprint)) {
-        watchdog_hw->scratch[1] = kSlotTag | slot;
-        watchdog_hw->scratch[2] = fingerprint;
-        watchdog_hw->scratch[3] = (kSlotTag | slot) ^ fingerprint ^ kSlotCheck;
-    } else {
-        watchdog_hw->scratch[1] = 0;
-        watchdog_hw->scratch[2] = 0;
-        watchdog_hw->scratch[3] = 0;
-    }
+    remember_active_slot();
     oled_status_prepare_sleep();
     usb_cancel_reconnect();
     usb_detach();
@@ -208,8 +234,9 @@ void enter_dormant() {
 } // namespace
 
 bool manual_power_boot_is_resume() {
-    const bool resumed = watchdog_caused_reboot() &&
-                         watchdog_hw->scratch[0] == kResumeMagic;
+    recovery_used = watchdog_caused_reboot() && watchdog_hw->scratch[0] == kRecoveryMagic;
+    const bool resumed = recovery_used || (watchdog_caused_reboot() &&
+                         watchdog_hw->scratch[0] == kResumeMagic);
     watchdog_hw->scratch[0] = 0;
     const uint32_t tagged_slot = watchdog_hw->scratch[1];
     const uint32_t fingerprint = watchdog_hw->scratch[2];
@@ -318,22 +345,47 @@ void manual_power_task() {
         if (now - state_started_ms >= 3000) enter_dormant();
         return;
     }
-    if (bt_is_ready()) {
+    const bool stale = bt_input_stale();
+    const bool ready = bt_is_ready() && !stale;
+    if (ready) {
+        if (recovery_used && !tud_suspended() && !wake_host_is_suspended()) {
+            if (!tracking_ready) {
+                tracking_ready = true;
+                ready_since = now;
+            }
+            if (now - ready_since >= 60000) recovery_used = false;
+        } else {
+            tracking_ready = false;
+        }
         power_state = PowerState::Ready;
         link_seen = true;
         manual_power_note_activity(3000);
         return;
     }
+    tracking_ready = false;
     if (connected) {
+        if (tud_suspended() || wake_host_is_suspended()) {
+            state_started_ms = now;
+            return;
+        }
         if (power_state != PowerState::Connecting) {
             power_state = PowerState::Connecting;
             state_started_ms = now;
             disconnect_requested = false;
+            setup_retries = 0;
         }
-        if (!disconnect_requested && now - state_started_ms >= 10000) {
+        const uint32_t elapsed = now - state_started_ms;
+        if (!stale && elapsed >= 10000 && setup_retries < 3 &&
+            (!setup_retries || now - setup_retry_ms >= (disconnect_requested ? 2000u : 1000u))) {
             disconnect_requested = bt_disconnect();
+            setup_retry_ms = now;
+            ++setup_retries;
         }
-        if (device_auto_dormant() && now - state_started_ms >= 13000) enter_dormant();
+        if (elapsed >= 18000 && !recovery_used) {
+            recover_link(now);
+        } else if (device_auto_dormant() && elapsed >= 13000 && recovery_used) {
+            enter_dormant();
+        }
         return;
     }
     if (link_seen) {

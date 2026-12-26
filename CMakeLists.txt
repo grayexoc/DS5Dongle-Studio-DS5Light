@@ -99,11 +99,18 @@ include(pico_sdk_import.cmake)
 
 project(ds5-bridge C CXX ASM)
 
+foreach(lang C CXX ASM)
+    if(CMAKE_${lang}_FLAGS_RELEASE STREQUAL "-g")
+        set(CMAKE_${lang}_FLAGS_RELEASE "-g -O3 -DNDEBUG")
+    endif()
+endforeach()
+
 # Initialise the Raspberry Pi Pico SDK
 pico_sdk_init()
 
 # Add executable. Default name is the project name, version 0.1
 
+option(DS5_AUDIO_PACKET_DIAGNOSTICS "Count accepted 142 and 398 byte audio reports on diagnostic page 7" OFF)
 add_executable(ds5-bridge
         src/battery_notify.cpp
         src/usb_descriptors.cpp
@@ -305,6 +312,9 @@ target_sources(ds5-bridge PRIVATE src/xinput_usb.cpp)
 
 target_compile_definitions(bs2_default PRIVATE PICO_FLASH_SPI_CLKDIV=${PICO_FLASH_SPI_CLKDIV})
 target_compile_definitions(ds5-bridge PRIVATE PICO_EMBED_XIP_SETUP=1)
+if(DS5_AUDIO_PACKET_DIAGNOSTICS)
+    target_compile_definitions(ds5-bridge PRIVATE DS5_AUDIO_PACKET_DIAGNOSTICS=1)
+endif()
 target_compile_definitions(ds5-bridge PRIVATE
         CYW43_LWIP=0
         ENABLE_SERIAL=${ENABLE_SERIAL_VALUE}
@@ -342,9 +352,9 @@ if(WAKE_DEBUG)
     )
 endif()
 
-set(VERSION "60" CACHE STRING "Program version string")
+set(VERSION "61" CACHE STRING "Program version string")
 if(VERSION STREQUAL "dev")
-    set(VERSION "60" CACHE STRING "Program version string" FORCE)
+    set(VERSION "61" CACHE STRING "Program version string" FORCE)
 endif()
 set_target_properties(ds5-bridge PROPERTIES OUTPUT_NAME "ds5-studio-light_v${VERSION}")
 

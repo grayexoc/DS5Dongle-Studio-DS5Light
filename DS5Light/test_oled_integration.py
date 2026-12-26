@@ -292,6 +292,23 @@ class WatchScheduleTests(unittest.TestCase):
             self.assertTrue(self.tick()['recovered'])
             self.assertAlmostEqual(self.m.next_check-self.now,self.m.INTERVAL)
 
+    def test_metadata_timeout_recovers_without_usb_notification(self):
+        self.m.event_discovery=True
+        data=dict(path=b'ours',profile=AH,full=True,row=None)
+        with patch.object(self.m.events,'tick'),patch.object(watch,'read_current',
+                side_effect=[TimeoutError('metadata')]*4+[data]) as read:
+            self.tick()
+            for _ in range(4):
+                self.now=self.m.next_check
+                self.tick();self.tick()
+            self.now+=29
+            self.tick()
+            self.assertEqual(read.call_count,4)
+            self.now+=1
+            self.tick()
+            self.assertTrue(self.tick()['recovered'])
+            self.assertEqual(self.m.failures,0)
+
     def test_missing_pico_stops_probing_until_windows_notification(self):
         self.m.event_discovery=True
         data=dict(path=b'ours',profile=AH,full=True,row=None)

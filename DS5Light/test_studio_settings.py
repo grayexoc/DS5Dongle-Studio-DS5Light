@@ -95,7 +95,7 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(client.stored,1)
 
     def test_full_stable_registry_and_descriptions(self):
-        self.assertEqual(len(FIELDS),144);self.assertEqual(len({f[0] for f in FIELDS.values()}),144)
+        self.assertEqual(len(FIELDS),145);self.assertEqual(len({f[0] for f in FIELDS.values()}),145)
         self.assertEqual(set(FIELDS),set(LABELS));self.assertFalse(any('experimental' in s['title'].lower() for s in SECTIONS))
         for key,f in FIELDS.items():
             text=help_text(key);self.assertIn(f[3],text);self.assertNotIn('('+key+')',text)
@@ -131,6 +131,7 @@ class SchemaTests(unittest.TestCase):
             def slots(self):return [Slot(0,'saved','Legacy'),Slot(1,'saved','Custom')]
             def read_macros(self):return {}
             def command(self,command,payload,report=0x81,echo=b'',echo_offset=3,**kwargs):
+                if command==4 and payload==b'\xca':return b'\x66\x04\xca\x01'
                 if command==4 and payload==b'\xc9':return b'\x66\x04\xc9\x01'
                 if command==4 and payload==b'\xa2':
                     return b'\x66\x04\xa2\x00' if self.touch_supported else b'\x66\x04\xff'

@@ -43,7 +43,9 @@ class ShiftUI:
         row=shift_key(self.doc.macros)
         bit=int.from_bytes(bytes(row[1][:4]),'little').bit_length()-1 if row else None
         assigned=bit is not None and 0<=bit<23
-        self.shift_key_label=tk.Label(bar,text=NAMES[bit] if assigned else tr('없음'),bg=CARD,fg=GOLD if assigned else MUTED)
+        enabled=assigned and not (int(self.doc.values.get('macro_disable',0xffffffff)) & (1 << row[0]))
+        label=NAMES[bit] if enabled else tr('비활성') if assigned else tr('없음')
+        self.shift_key_label=tk.Label(bar,text=label,bg=CARD,fg=GOLD if enabled else MUTED)
         self.shift_key_label.pack(side='right',padx=(8,8))
         self.shift_editor=tk.Frame(host,bg=CARD)
         self.shift_selection=tk.StringVar(value=tr('없음'))

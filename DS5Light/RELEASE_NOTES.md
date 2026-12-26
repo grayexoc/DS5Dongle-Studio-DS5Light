@@ -1,3 +1,27 @@
+# v1.2.10
+
+### English
+
+Use `DS5Light-win-x64-v1.2.10.zip` with `ds5-studio-light_v61.uf2` for Raspberry Pi Pico 2 W.
+
+- **Profile changes.** DS5Light now identifies the selected Pico’s notification interface when Windows assigns different HID collection paths. If profile reads time out repeatedly, the app checks again after 30 seconds without requiring a USB reconnect.
+- **Mapping and gyro.** The Shift key shows its button name when enabled in the current profile and “inactive” when disabled. You can choose multiple gyro activation buttons and use any one of them.
+- **Audio haptics and speaker.** Mix and Replace on Front input use a 16 ms accent for selected impacts while preserving the underlying vibration. Studio reduces Bluetooth traffic during silence and prepares the speaker encoder for playback.
+- **Connection and diagnostics.** Studio improves recovery when controller input stops. The five-second audio check discards results if the profile or playback session changes. DS5Light reads speaker settings together on supported firmware and ignores implausible counter jumps when suggesting a buffer size.
+
+**If you’re using DS5Light for the first time or upgrading from a version earlier than v1.2.2**, apply the Mix or Replace preset under **Studio settings → Profile slots → Recommended presets** before using audio haptics. Back up the destination slot before saving. Haptic strength depends on Windows and game volume.
+
+### 한국어
+
+Windows 앱 `DS5Light-win-x64-v1.2.10.zip`과 Raspberry Pi Pico 2 W용 펌웨어 `ds5-studio-light_v61.uf2`를 함께 사용하세요.
+
+- **프로필 전환.** Windows에서 입력과 알림의 HID 경로가 달라도 같은 Pico의 프로필 변경을 감지합니다. 프로필 조회가 연속으로 시간 초과되면 USB를 다시 연결하지 않아도 30초 후 재확인합니다.
+- **매핑과 자이로.** 현재 프로필에서 시프트 레이어키가 켜져 있으면 기존처럼 버튼 이름을, 꺼져 있으면 ‘비활성’을 표시합니다. 자이로 활성화 버튼을 여러 개 지정하고 그중 하나를 눌러 사용할 수 있습니다.
+- **오디오햅틱과 스피커.** Front 입력을 쓰는 믹스·대체 모드에서 기본 진동을 유지하면서 선별한 타격을 16ms 동안 강조합니다. 무음 구간의 Bluetooth 전송량을 줄이고 재생 시작에 맞춰 스피커 인코더를 미리 준비합니다.
+- **연결과 진단.** 패드 입력이 멈췄을 때 Pico의 복구 처리를 개선했습니다. 오디오 전송 5초 검사 중 프로필이 바뀌거나 재생이 다시 시작되면 해당 결과를 폐기합니다. 지원 펌웨어에서는 스피커 설정을 한 번에 읽고, 카운터가 비정상적으로 변하면 버퍼 크기를 권장하지 않습니다.
+
+**처음 사용하거나 v1.2.2보다 오래된 버전에서 업그레이드하는 경우**, 오디오햅틱 사용 전에 **Studio 설정 → 프로필 슬롯 → 추천 프리셋**에서 믹스 또는 대체 프리셋을 적용하세요. 저장하기 전에 대상 슬롯을 백업하세요. 햅틱 세기는 Windows와 게임 음량의 영향을 받습니다.
+
 # v1.2.9
 
 ### English

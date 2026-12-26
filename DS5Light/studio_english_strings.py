@@ -5015,6 +5015,8 @@ EN.update({'극저음 차단': 'Haptic high-pass',
            '원본 오디오에서 햅틱을 만들 때 극저음을 줄입니다. 기본값은 끔입니다.':
            'Reduces very low frequencies when deriving haptics from source audio. Off by default.'})
 
+FIELD_LABELS['gyro_buttons'] = 'Activation buttons'
+FIELD_HELP['gyro_buttons'] = 'Hold any selected button to activate the gyro. With no buttons selected, the gyro stays off.'
 FIELD_LABELS['ah_highpass'] = 'Haptic high-pass'
 FIELD_HELP['ah_highpass'] = 'Reduces very low frequencies in audio-derived haptics. Off by default.'
 EN['복원 대상 펌웨어에서 극저음 차단을 지원하지 않습니다.'] = 'The target firmware does not support haptic high-pass.'
@@ -5074,4 +5076,16 @@ EN.update({
     '최대 반경 / 원형도 오차':'Peak radius / circularity error',
     '회전 부족':'Incomplete rotation',
     '외부 설정을 덮어쓰지 않도록 복구를 중지했습니다.': 'Recovery stopped to preserve settings changed outside the app.',
+})
+
+EN.update({
+    '재생 중 버퍼 부족이 반복됐습니다.': 'Repeated buffer underruns during playback.',
+    '재생 중 버퍼 부족이 반복됐습니다. 버퍼 64로 다시 검사하세요.': 'Repeated buffer underruns. Try a buffer size of 64 and retest.',
+    '검사 초반에만 버퍼가 부족했습니다.': 'Buffer underruns occurred only at the start of the check.',
+})
+
+EN.update({
+    '다중 버튼을 지원하는 펌웨어가 필요합니다.': 'Update the firmware to use multiple gyro buttons.',
+    '활성화 버튼': 'Activation buttons',
+    '선택한 버튼을 하나라도 누르면 자이로가 작동합니다. 선택하지 않으면 꺼집니다.': 'Hold any selected button to activate the gyro. With no buttons selected, the gyro stays off.',
 })

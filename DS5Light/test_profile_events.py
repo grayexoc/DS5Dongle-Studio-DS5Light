@@ -33,6 +33,19 @@ class EventTests(unittest.TestCase):
   self.assertEqual(events.decode(frame()),1)
   for raw in (b'',frame()[:-1],frame()+b'\0',b'\x8fFAIL'+frame()[5:],frame()[:12]+b'\x03'+frame()[13:]):
    with self.assertRaises(ValueError):events.decode(raw)
+ def test_collection_suffix_requires_matching_usb_parent(self):
+  row=dict(path=b'HID&Col02#same&0001',usage_page=0xff00,usage=0x52)
+  identity=DeviceIdentity(b'HID&Col01#same&0000',usb_parent_id='USB-A',edge_serial_present=False)
+  with patch('windows_device_identity.usb_parent_id',return_value='usb-a'):
+   self.assertTrue(events.same_device(row,identity))
+   self.assertFalse(events.same_device(dict(row,serial_number='unexpected'),identity))
+  for parent in ('USB-B',None):
+   with patch('windows_device_identity.usb_parent_id',return_value=parent):
+    self.assertFalse(events.same_device(row,identity))
+  with patch('windows_device_identity.usb_parent_id',return_value='USB-B'):
+   self.assertFalse(events.same_device(dict(row,serial_number='same'),
+       DeviceIdentity(b'hid','same',usb_parent_id='USB-A')))
+
  def test_same_device_collection_only(self):
   identity=DeviceIdentity(b'pad','ours')
   row=dict(path=b'event',usage_page=0xff00,usage=0x52,serial_number='ours')
