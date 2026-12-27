@@ -9,6 +9,12 @@ _DEVICE_LOCK=threading.Lock()
 _verified_xinput = {}
 
 
+def checksum_only_change(old, new):
+    return (old != new and all(isinstance(t,str) and len(t)==16 and
+            all(c in '0123456789abcdef' for c in t) for t in (old,new))
+            and old[:8]==new[:8])
+
+
 def profile_matches_revision(profile, revision):
     token = profile.get('config_token', '')
     return (isinstance(token, str) and len(token) == 16
@@ -107,6 +113,8 @@ class StudioClient:
             profile['config_token']=raw[34:42].hex()
         if include_revision and len(raw)>=55 and raw[47:51]==b'SLT1':
             profile['catalog_revision']=int.from_bytes(raw[51:55],'little')
+            if raw[55:59]==b'BWR1':
+                profile['guarded_bulk']=True
         return profile
 
     def profile_state(self, header=None):

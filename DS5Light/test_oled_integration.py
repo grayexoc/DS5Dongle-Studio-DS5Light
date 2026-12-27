@@ -309,10 +309,30 @@ class WatchScheduleTests(unittest.TestCase):
             self.assertTrue(self.tick()['recovered'])
             self.assertEqual(self.m.failures,0)
 
+    def test_failed_feature_send_is_not_device_removal(self):
+        self.m.event_discovery=True
+        data=dict(path=b'ours',profile=AH,full=True,row=None)
+        with patch.object(self.m.events,'tick'),patch.object(watch,'read_current',
+                side_effect=[RuntimeError('Studio HID read request failed')]*4+[data]):
+            self.tick()
+            for _ in range(4):
+                self.now=self.m.next_check
+                self.tick();self.tick()
+            self.assertEqual(self.m.next_check-self.now,30)
+            self.now+=30
+            self.tick()
+            self.assertTrue(self.tick()['recovered'])
+
+    def test_absence_requires_a_failed_open_and_no_matching_device(self):
+        with patch('hid.device') as device,patch.object(watch,'devices',return_value=[]):
+            device.return_value.open_path.side_effect=OSError()
+            with self.assertRaises(watch.PicoAbsent):
+                watch.read_current(self.b.snapshot(),binding=self.b)
+
     def test_missing_pico_stops_probing_until_windows_notification(self):
         self.m.event_discovery=True
         data=dict(path=b'ours',profile=AH,full=True,row=None)
-        responses=[OSError('lost')]*4+[OSError('not ready'),data]
+        responses=[watch.PicoAbsent('lost')]*4+[OSError('not ready'),data]
         with patch.object(self.m.events,'tick'),patch.object(watch,'read_current',side_effect=responses) as read:
             self.tick()
             for _ in range(4):

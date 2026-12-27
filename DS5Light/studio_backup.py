@@ -159,6 +159,7 @@ def restore_all(client,rows,macros,progress=lambda text:None,*,recovery_path):
     if any(extended(row) for row in macros.values()):
         client.require_macro_features(list(macros.values()))
     supports_guard=getattr(client,'guarded_profile_save',False) is True
+    from studio_settings_protocol import write_profile_fields,require_catalog
     owned_profile=client.profile(include_revision=True) if supports_guard else None
     original,missing=client.read_fields()
     if set(missing)-OPTIONAL_FIELDS-TOUCH_MOUSE_FIELDS:raise RuntimeError(_ui_tr('현재 설정을 완전히 읽지 못해 복원을 시작하지 않습니다.'))
@@ -225,11 +226,12 @@ def restore_all(client,rows,macros,progress=lambda text:None,*,recovery_path):
                 raise RuntimeError(_ui_tr('복원 중 외부에서 설정이 변경되었습니다.'))
             live_changed=True
             staged=dict(original,**row['fields'])
-            client.write_fields(staged,current,profile_snapshot=True)
+            write_profile_fields(client,staged,current,owned_profile,profile_snapshot=True)
             for trig,states in row['effects'].items():
                 for index,state in enumerate(states):client.write_effect(int(trig),index,state)
             if supports_guard:
                 profile=client.profile(include_revision=True)
+                require_catalog(profile,owned_profile.get('catalog_revision'))
                 if (profile['index'],profile['name'])!=(owned_profile['index'],owned_profile['name']):
                     raise RuntimeError(_ui_tr('복원 중 외부에서 설정이 변경되었습니다.'))
                 owned_profile=checked_save_profile(client,profile,staged)
@@ -257,7 +259,7 @@ def restore_all(client,rows,macros,progress=lambda text:None,*,recovery_path):
                     current,_=client.read_fields()
                     if supports_guard and client.profile(include_revision=True)!=owned_profile:
                         raise RuntimeError(_ui_tr('외부 설정을 덮어쓰지 않도록 복구를 중지했습니다.'))
-                    client.write_fields(original,current,profile_snapshot=True)
+                    write_profile_fields(client,original,current,owned_profile,profile_snapshot=True)
                 except Exception as exc:
                     errors.append(_ui_tr('복원 전 임시 설정을 되돌리지 못했습니다.')+' '+str(exc))
             try:

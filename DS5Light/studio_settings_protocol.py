@@ -14,6 +14,37 @@ class PartialApplyError(RuntimeError):pass
 class ProfileSaveConflict(RuntimeError):pass
 
 
+def field_matches(key, actual, expected):
+    if actual is None:return False
+    if FIELDS[key][2] == 'f32':
+        return math.isclose(actual, expected, rel_tol=1e-5, abs_tol=1e-5)
+    return actual == expected
+
+
+RUNTIME_AUDIO_FIELDS = frozenset(('speaker_volume','headset_volume','speaker_gain'))
+
+
+def baseline_matches(baseline, current, changes, previous=None, token=None):
+    from studio_slots import checksum_only_change
+    differing = {k for k,v in baseline.items() if current.get(k)!=v}
+    if previous is not None and token!=previous:
+        if not differing or not checksum_only_change(previous,token):
+            return False
+    if not differing:
+        return True
+    protected = set(changes)
+    volumes = {'speaker_volume','headset_volume'}
+    if ('sync_spk_headset_volume' in changes or
+            baseline.get('sync_spk_headset_volume') and protected & volumes):
+        protected.update(volumes)
+    return differing <= RUNTIME_AUDIO_FIELDS - protected and differing <= current.keys()
+
+
+def require_catalog(profile, revision):
+    if revision is not None and (profile or {}).get('catalog_revision') != revision:
+        raise ProfileSaveConflict(_ui_tr('슬롯이 변경되었습니다. 목록을 새로 고침하세요.'))
+
+
 def checked_save_profile(client, profile, expected):
     """Bind a complete readback to the exact revision the firmware may save."""
     if getattr(client, 'guarded_profile_save', False) is not True:
@@ -21,7 +52,7 @@ def checked_save_profile(client, profile, expected):
     if not profile.get('config_token'):
         raise RuntimeError(_ui_tr('저장할 프로필의 설정 버전을 확인하지 못했습니다.'))
     actual, missing = client.read_fields([FIELDS[key] for key in expected])
-    if missing or any(key not in actual or not math.isclose(actual[key], value, rel_tol=1e-5, abs_tol=1e-5)
+    if missing or any(not field_matches(key, actual.get(key), value)
                       for key, value in expected.items()) or client.profile(include_revision=True) != profile:
         raise RuntimeError(_ui_tr('저장 전에 설정이 바뀌었습니다. 다시 읽어 주세요.'))
     return profile
@@ -37,6 +68,14 @@ def profile_save_guard(profile):
     if len(token) != 8 or index not in (*range(32), 0xff):
         raise ValueError('Invalid Studio profile guard')
     return b'S1' + bytes([index]) + token
+
+
+def write_profile_fields(client, values, baseline, profile, **kwargs):
+    if profile and profile.get('guarded_bulk'):
+        kwargs['expected_profile']=profile
+    return client.write_fields(values,baseline,**kwargs)
+
+
 class USBModeUnsupported(ValueError):pass
 class RumbleModeUnsupported(ValueError):pass
 class EdgeSerialUnsupported(ValueError):pass
@@ -259,6 +298,7 @@ class SettingsClient(StudioClient):
         self._preserve_active_slot=bool(len(reply)>4 and reply[4]&1)
         self.guarded_profile_save=bool(len(reply)>4 and reply[4]&2)
         self.slot_delete_supported=bool(len(reply)>4 and reply[4]&4)
+        self.catalog_guard_supported=bool(len(reply)>4 and reply[4]&8)
 
     def delete_slot(self, slot):
         self.require_write_tags()
@@ -476,7 +516,7 @@ class SettingsClient(StudioClient):
             out.update(got)
         if not out and fields:raise RuntimeError(_ui_tr('Studio 설정을 읽지 못했습니다. 연결을 확인하고 새로 고침을 누르세요.'))
         return out,unsupported
-    def write_fields(self,values,baseline,*,profile_snapshot=False):
+    def write_fields(self,values,baseline,*,profile_snapshot=False,expected_profile=None):
         values={k:v for k,v in values.items() if k!='disable_usb_sn'}
         if any(k not in EDITABLE for k in values):raise ValueError(_ui_tr('공사 중 또는 제외된 설정은 쓰지 않습니다.'))
         validate_changes(baseline,values,profile_snapshot=profile_snapshot)
@@ -498,15 +538,23 @@ class SettingsClient(StudioClient):
         if self.bulk is None and values:self.read_fields([FIELDS[next(iter(values))]])
         entries=[(serial_field if k in EDGE_SERIAL_FIELDS else FIELDS[k],encode(FIELDS[k],v))
                  for k,v in values.items()]
+        guard=profile_save_guard(expected_profile)
+        if guard and entries and not self.bulk:
+            raise PartialApplyError(_ui_tr('외부에서 설정이 변경되었습니다. 다시 읽어 주세요.'))
+        limit=56 if guard else 58
         groups=[];chunk=[];size=1
         for field,data in entries:
-            if size+2+len(data)>58:groups.append(chunk);chunk=[];size=1
+            if size+2+len(data)>limit:groups.append(chunk);chunk=[];size=1
             chunk.append((field,data));size+=2+len(data)
         if chunk:groups.append(chunk)
         try:
-            for group in groups:
+            for number,group in enumerate(groups):
                 if self.bulk:
-                    payload=bytes([len(group)])+b''.join(bytes([f[0],len(data)])+data for f,data in group)
+                    header=bytes([len(group)])
+                    if guard:
+                        revision=(int.from_bytes(guard[3:7],'little')+number)&0xffffffff
+                        header=bytes([0x80|len(group),guard[2]])+revision.to_bytes(4,'little')
+                    payload=header+b''.join(bytes([f[0],len(data)])+data for f,data in group)
                     r=self.command(11,payload)
                     if r[2]!=0 or r[3]!=len(group):raise PartialApplyError(_ui_tr('일부 설정만 적용되었을 수 있습니다. 다시 읽어 확인하세요.'))
                 else:
@@ -516,7 +564,7 @@ class SettingsClient(StudioClient):
             checked,missing=self.read_fields([f for f,_ in entries]) if entries else ({},[])
             for key,value in values.items():
                 actual=checked.get(key)
-                matches=(actual==value if key in OPTIONAL_FIELDS else actual is not None and math.isclose(actual,value,rel_tol=1e-5,abs_tol=1e-5))
+                matches=field_matches(key,actual,value)
                 if not matches:raise PartialApplyError(_ui_tr('장치가 값을 보정했거나 적용 결과가 다릅니다: ')+key)
             return checked
         except Exception as exc:
@@ -548,6 +596,14 @@ class SettingsClient(StudioClient):
             self.require_write_tags()
             if not self.guarded_profile_save:raise RuntimeError(_ui_tr('저장할 프로필의 설정 버전을 확인하지 못했습니다.'))
         guard=profile_save_guard(expected_profile)
+        revision=(expected_profile or {}).get('catalog_revision')
+        if revision is not None:
+            if getattr(self,'catalog_guard_supported',False):
+                guard+=b'C1'+revision.to_bytes(4,'little')
+            else:
+                require_catalog(self.profile(include_revision=True),revision)
+        elif getattr(self,'catalog_guard_supported',False):
+            raise ProfileSaveConflict(_ui_tr('슬롯이 변경되었습니다. 목록을 새로 고침하세요.'))
         payload=bytes([index])+(raw.ljust(16,b'\0')+bytes([preserve_active])+guard if preserve_active or guard else raw)
         r=self._tagged_write(8,payload,accept=lambda r:r[3]==index and r[2] in (0,1,3))
         if r[2]==3:raise ProfileSaveConflict(_ui_tr('저장 전에 설정이 바뀌었습니다. 다시 읽어 주세요.'))

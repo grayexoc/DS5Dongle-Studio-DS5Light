@@ -897,7 +897,7 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
             self.app.stop(on_complete=begin)
             self._resume_token=(self.app.run_intent.generation,route)
         else:self.task(kind,operation)
-    def apply(self,persist=False,target=None,after=None,*,new_mapping=None):
+    def apply(self,persist=False,target=None,after=None,*,new_mapping=None,target_slot=None):
         if self.invalid or not self.loaded or not self.write_ready or self.busy:return
         if persist:
             target=target or self.current_save_target()
@@ -919,6 +919,8 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
             macro_after={**macro_before,**{str(index):row for index,row in macro_changes.items()}}
             activation_mask=self.doc.values['macro_disable']
         profile_revision=self.profile_revision
+        catalog_revision=(target_slot.catalog_revision if target_slot is not None
+                          else getattr(self,'profile_catalog_revision',None))
         refresh_macros='macro_disable' in changes
         self.after_profile_save=after
         edge_serial_changed='disable_usb_sn' in changes
@@ -940,15 +942,24 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
         reconnect=needs_reconnect(baseline,dict(baseline,**changes),self.doc.macro_baseline)
         stages=[]
         def op(client):
+            from studio_settings_protocol import require_catalog
             if persist:client.require_write_tags()
             before=client.profile(include_revision=True) if profile_stamp is not None else None
+            if persist:
+                require_catalog(before,catalog_revision)
+                if target_slot is not None and target_slot.catalog_revision is None:
+                    if client.info(target_slot.index)!=target_slot:
+                        raise RuntimeError(_ui_tr('슬롯이 변경되었습니다. 목록을 새로 고침하세요.'))
             if before is not None and any(before.get(k)!=profile_stamp[k] for k in ('index','name','edited')):
                 raise RuntimeError(_ui_tr('현재 프로필이 바뀌었습니다. 다시 읽어 주세요.'))
-            if profile_revision is not None and (before or {}).get('config_token') != profile_revision:
+            from studio_settings_protocol import baseline_matches
+            from studio_slots import checksum_only_change
+            token=(before or {}).get('config_token')
+            if profile_revision is not None and token!=profile_revision and not checksum_only_change(profile_revision,token):
                 raise RuntimeError(_ui_tr('외부에서 설정이 변경되었습니다. 다시 읽어 주세요.'))
             current,missing=client.read_fields([FIELDS[k] for k in baseline])
-            for key in baseline:
-                if key not in current or current[key]!=baseline[key]:raise RuntimeError(_ui_tr('외부에서 설정이 변경되었습니다. 다시 읽어 주세요.'))
+            if missing or not baseline_matches(baseline,current,changes,profile_revision,token):
+                raise RuntimeError(_ui_tr('외부에서 설정이 변경되었습니다. 다시 읽어 주세요.'))
             reconnect_needed=reconnect
             if refresh_macros and new_mapping is None:
                 try:macros=client.read_macros()
@@ -973,7 +984,8 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
                 if client.profile(include_revision=True)!=before:
                     raise RuntimeError(_ui_tr('현재 프로필이 바뀌었습니다. 다시 읽어 주세요.'))
                 reconnect_needed=True
-            checked=client.write_fields(changes,current)
+            from studio_settings_protocol import write_profile_fields
+            checked=write_profile_fields(client,changes,current,before)
             volume_warning=None
             if 'speaker_volume' in changes:
                 from studio_volume import sync_speaker_volume
@@ -994,6 +1006,7 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
                 if profile_stamp is not None and any(profile.get(k)!=profile_stamp.get(k) for k in ('index','name')):
                     raise RuntimeError(_ui_tr('저장 전 프로필이 바뀌었습니다. 새로 고침으로 확인하세요.'))
                 self.results.put(('progress',_ui_tr('{0} · {1}에 저장 중…').format(f'{target[0] + 1:02d}',f"{target[1] or '이름 없음'}"),None))
+                require_catalog(profile,(before or {}).get('catalog_revision'))
                 guarded=checked_save_profile(client,profile,dict(current,**checked))
                 stages.append(_ui_tr('슬롯 저장 응답 미확인'))
                 if guarded is None:client.save_slot(*target)
@@ -1173,6 +1186,7 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
                 self.write_ready=profile is not None and result.get('cfg') in (19,20,21,22)
                 self.profile_stamp={k:profile[k] for k in ('index','name','edited')} if profile else None
                 self.profile_revision=profile.get('config_token') if profile else None
+                self.profile_catalog_revision=(profile or {}).get('catalog_revision')
                 self.profile_save_needed=bool(profile and profile.get('edited'))
                 from studio_snapshot import device_labels
                 self.device_choice.configure(values=device_labels(self.device_rows,self.path,profile))
@@ -1189,6 +1203,7 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
             profile=result.get('profile')
             self.profile_stamp={k:profile[k] for k in ('index','name','edited')} if profile else None
             self.profile_revision=profile.get('config_token') if profile else None
+            self.profile_catalog_revision=(profile or {}).get('catalog_revision')
             self.doc.macros_pending_flash=result.get('macros_pending',False)
             self.doc.load(result['values']);self.doc.effect_baseline=copy.deepcopy(self.doc.effects);self.doc.unsaved=not result['saved'];self.doc.save_requested=result['saved']
             self.progress.configure(text=_ui_tr('프로필 슬롯 저장 확인 · Pico 시작 설정 저장 확인') if result['saved'] else _ui_tr('현재 프로필 설정을 임시 적용했습니다.'),kind='saved' if result['saved'] else 'applied');self.app.studio.auto_haptics_mode=self.doc.values.get('auto_haptics_enable')
@@ -1198,6 +1213,7 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
             if result.get('reloaded'):
                 fresh=result['reloaded'];self.uncertain=False
                 self.profile_revision=(fresh.get('profile') or {}).get('config_token')
+                self.profile_catalog_revision=(fresh.get('profile') or {}).get('catalog_revision')
                 if result.get('registered_mapping'):
                     self.doc.macro_baseline=copy.deepcopy(fresh['macros'])
                     self.doc.macros_pending_flash=False
@@ -1279,6 +1295,8 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
         elif kind=='slots' and not self.external_stale:
             self.slots=result
             self.slots_cache_path=self.path if any(slot.state!='unavailable' for slot in result) else None
+            if result and result[0].catalog_revision is not None:
+                self.profile_catalog_revision=result[0].catalog_revision
             row=next((r for r in self.device_rows if r['path']==self.path),None)
             if row and sum(r.get('serial_number')==row.get('serial_number') for r in self.device_rows)==1:
                 self.app.studio.remember_slots(row,result)
@@ -1296,6 +1314,7 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
                 self.slots=[Slot(s.index,'saved',result['name']) if s.index==result['index'] else s for s in self.slots]
         elif kind=='slot_delete':
             self.slots=result
+            if result:self.profile_catalog_revision=result[0].catalog_revision
             self.slots_cache_path=self.path
             self.entry_attempts.add('slots')
             self.progress.configure(text=ui_text('프로필 슬롯 삭제 완료', 'Profile slot deleted'),kind='info')
@@ -1912,22 +1931,29 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
     def save_slot(self,index):
         if self.busy or not self.write_ready:return
         from studio_dialogs import profile_name
-        existing=next((s for s in self.slots if s.index==index and s.state=='saved'),None)
+        selected=next((s for s in self.slots if s.index==index and s.state in ('saved','empty')),None)
+        if selected is None or self.slots_cache_path!=self.path:return
+        existing=selected if selected.state=='saved' else None
         previous=existing.name if existing is not None else ''
         target=self.current_save_target()
         if existing is not None and (target is None or target[0]!=index):
             if not messagebox.askyesno(_ui_tr('다른 프로필에 저장'),_ui_tr('{0} · {1}을 현재 설정으로 덮어쓸까요?\n공유 매크로 정의는 저장하지 않습니다.').format(f'{index + 1:02d}',f"{previous or '이름 없음'}"),parent=self.parent):return
         name=previous if existing is not None else profile_name(self.parent,initial=previous)
         if name is not None:
-            self.apply(True,target=(index,name))
+            self.apply(True,target=(index,name),target_slot=selected)
     def rename_current_profile(self):
         target=self.current_save_target()
         if target is None or self.busy or not self.write_ready:return
         if self.doc.dirty:
             messagebox.showinfo(_ui_tr('프로필 이름 변경'),_ui_tr('편집 중인 변경을 먼저 저장하거나 되돌린 뒤 이름을 변경하세요.'),parent=self.parent);return
         from studio_dialogs import profile_name
+        revision=getattr(self,'profile_catalog_revision',None)
         name=profile_name(self.parent,initial=target[1])
-        if name is not None and name!=target[1]:self.apply(True,target=(target[0],name))
+        if name is None or name==target[1]:return
+        if target!=self.current_save_target() or revision!=getattr(self,'profile_catalog_revision',None):
+            self.progress.configure(text=_ui_tr('슬롯이 변경되었습니다. 목록을 새로 고침하세요.'))
+            return
+        self.apply(True,target=(target[0],name))
     def activate_slot(self,index):
         if self.busy or self.app.studio.busy or not self.write_ready:return
         def activate():

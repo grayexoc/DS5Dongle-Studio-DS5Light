@@ -6,7 +6,7 @@ from tkinter import ttk
 from studio_dialogs import messagebox
 from studio_fields import FIELDS
 from studio_scope import EDITABLE,SUPPORTED_CONFIGS
-from studio_settings_protocol import checked_save_profile,needs_reconnect,validate_changes
+from studio_settings_protocol import checked_save_profile,needs_reconnect,validate_changes,require_catalog
 from studio_document import SettingsDocument
 from localization import LANGUAGE
 
@@ -90,7 +90,11 @@ def initial_haptic_fields(baseline, mode):
     supported = FACTORY_AUDIO_HAPTIC_FIELDS.keys() & baseline.keys()
     if not any(all(baseline[key] == known.get(key) for key in supported)
                for known in (FACTORY_AUDIO_HAPTIC_FIELDS, *presets)):
-        return {}
+        native = load_preset(PRESETS[0][0])[1]
+        if not all(baseline[key] == native[key] for key in REQUIRED_HAPTIC_FIELDS):
+            return {}
+        if baseline.get('ah_highpass', 0) != 0:
+            supported.discard('ah_highpass')
     return {key: value for key, value in presets[mode - 1].items() if key in supported}
 
 
@@ -100,7 +104,14 @@ def save_and_activate(client,fields,name,index,expected_slot,stamp,baseline,prog
         raise ValueError(_ui_tr('추천 프리셋은 Studio 오디오햅틱 항목만 변경할 수 있습니다.'))
     if 'ah_highpass' in fields and 'ah_highpass' not in baseline:
         fields={k:v for k,v in fields.items() if k!='ah_highpass'}
+    target_revision=expected_slot[2] if len(expected_slot)==3 else None
+    unverified_slot=len(expected_slot)==3 and target_revision is None
+    expected_slot=expected_slot[:2]
     before=client.profile(include_revision=True)
+    if unverified_slot and before.get('catalog_revision') is not None:
+        raise RuntimeError(_ui_tr('슬롯이 변경되었습니다. 목록을 새로 고침하세요.'))
+    require_catalog(before,target_revision)
+    target_revision=before.get('catalog_revision')
     if any(before.get(k)!=stamp[k] for k in ('index','name','edited')):
         raise RuntimeError(_ui_tr('현재 프로필이 바뀌었습니다. 새로 고침으로 확인하세요.'))
     slot=client.info(index)
@@ -108,17 +119,20 @@ def save_and_activate(client,fields,name,index,expected_slot,stamp,baseline,prog
     required=set(baseline)|set(fields)|{'macro_disable'}
     current,missing=client.read_fields([FIELDS[k] for k in required])
     if missing or any(k not in current for k in required):raise RuntimeError(_ui_tr('프리셋 적용에 필요한 설정을 모두 읽지 못했습니다.'))
-    if any(not equal_value(current[k],v) for k,v in baseline.items()):raise RuntimeError(_ui_tr('외부에서 설정이 변경되었습니다. 새로 고침으로 확인하세요.'))
+    from studio_settings_protocol import baseline_matches
+    if not baseline_matches(baseline,current,fields,stamp.get('config_token'),before.get('config_token')):raise RuntimeError(_ui_tr('외부에서 설정이 변경되었습니다. 새로 고침으로 확인하세요.'))
     mask=current['macro_disable'];validate_changes(current,fields)
     changes={k:v for k,v in fields.items() if not equal_value(current[k],v)}
     client.require_write_tags()
     if 'config_token' in before and client.profile(include_revision=True)!=before:
         raise RuntimeError(_ui_tr('외부에서 설정이 변경되었습니다. 다시 읽어 주세요.'))
     progress(_ui_tr('오디오햅틱 추천값 적용 중…'))
-    client.write_fields(changes,current)
+    from studio_settings_protocol import write_profile_fields
+    write_profile_fields(client,changes,current,before)
     expected=dict(current,**fields)
     supports_guard=getattr(client,'guarded_profile_save',False) is True
     profile=client.profile(include_revision=True) if supports_guard else client.profile()
+    require_catalog(profile,target_revision)
     if any(profile.get(k)!=stamp.get(k) for k in ('index','name')):raise RuntimeError(_ui_tr('적용 중 프로필이 바뀌었습니다. 다시 조회하세요.'))
     if client.read_one(FIELDS['macro_disable'])!=mask:raise RuntimeError(_ui_tr('매크로 사용 체크가 외부에서 변경되었습니다. 다시 조회하세요.'))
     slot=client.info(index)
@@ -223,11 +237,12 @@ class RecommendedPresets:
         except (OSError,ValueError) as exc:messagebox.showerror(_ui_tr('추천 프리셋'),str(exc),parent=self.parent);return
         def proceed():
             if slot.state=='saved' and not messagebox.askyesno(_ui_tr('추천 프리셋 저장'),_ui_tr('{0} · {1}을 {2}으로 덮어쓰고 사용하겠습니까?\n현재 Pico 설정에서 오디오햅틱 값만 바꿔 저장합니다. 대상 슬롯의 다른 설정을 유지하는 방식은 아닙니다.').format(f'{index + 1:02d}',f"{slot.name or '이름 없음'}",f'{name}'),parent=self.parent):return
-            self.begin_recommended(fields,name,index,(slot.state,slot.name))
+            self.begin_recommended(fields,name,index,(slot.state,slot.name,slot.catalog_revision))
         self.request_profile_switch(proceed)
 
     def begin_recommended(self,fields,name,index,expected_slot):
         stamp=copy.deepcopy(self.profile_stamp);baseline=dict(self.doc.baseline);path=self.path
+        if stamp is not None:stamp['config_token']=getattr(self,'profile_revision',None)
         if self.busy or not self.write_ready or stamp is None:return
         serial=next((d.get('serial_number') for d in self.device_rows if d['path']==path),None) or self.app.studio.device_serials.get(path)
         from studio_reconnect import capture_reconnect_binding

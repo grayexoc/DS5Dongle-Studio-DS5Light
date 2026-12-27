@@ -35,7 +35,7 @@ def initial_profile(binding,cancel,deadline):
     candidates=[target] if target is not None else ([] if known else rows)
     if not candidates:return NO_HID_CANDIDATE
     if cancel() or time.monotonic()>=deadline:return None
-    if not _DEVICE_LOCK.acquire(blocking=False):return None
+    if not _DEVICE_LOCK.acquire(blocking=False):raise TimeoutError('Studio HID busy')
     try:
         verified=[]
         for row in candidates:
@@ -64,6 +64,7 @@ class StartupDiscovery:
     LATE_DISCOVERY_INTERVAL_MS=30000
     initial_notification_pending=False
     initial_retry_empty=False
+    retry_present=False
 
     def wake_discovery(self):
         if self.initial_connected or self.closed:return
@@ -78,7 +79,7 @@ class StartupDiscovery:
         if self.initial_deadline is None:self.initial_deadline=now+10
         pending=self.initial_notification_pending
         late=not pending and now>=self.initial_deadline
-        if late and getattr(self.app,'hid_events_available',False):return
+        if late and not self.retry_present and getattr(self.app,'hid_events_available',False):return
         if self.busy or self.app.studio_settings.busy or getattr(getattr(self.app,'studio_power',None),'blocked',False):
             self.startup_id=self.app.root.after(self.LATE_DISCOVERY_INTERVAL_MS if late else 200,self.initial_read);return
         if pending:
@@ -88,13 +89,14 @@ class StartupDiscovery:
         deadline=now+2 if late else self.initial_deadline
         self.task('startup',lambda:initial_profile(self.binding,self._cancel.is_set,deadline),allow_running=True)
 
-    def finish_initial_read(self,result):
+    def finish_initial_read(self,result,*,failed=False):
         absent=result is NO_HID_CANDIDATE
+        self.retry_present=not absent and (failed or (self.retry_present and result is None))
         if absent or not result:
             if not self.initial_connected:
                 fast=(not absent or self.initial_retry_empty) and time.monotonic()<self.initial_deadline
                 if not fast:self.initial_retry_empty=False
-                if self.startup_id is None and (fast or not getattr(self.app,'hid_events_available',False)):
+                if self.startup_id is None and (fast or self.retry_present or not getattr(self.app,'hid_events_available',False)):
                     self.startup_id=self.app.root.after(600 if fast else self.LATE_DISCOVERY_INTERVAL_MS,self.initial_read)
             return None
         device,profile,reuse=result

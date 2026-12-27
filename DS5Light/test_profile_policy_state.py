@@ -29,6 +29,35 @@ class PolicyTests(unittest.TestCase):
      d.values['auto_haptics_enable']=0
      d.companion_edit('auto_haptics_enable',mode,0)
      self.assertFalse(d.changes)
+ def test_native_preset_stages_audio_defaults_and_roundtrips(self):
+  from studio_recommended import PRESETS,load_preset
+  native,mix,replace=[load_preset(item[0])[1] for item in PRESETS]
+  for usb in (0,1):
+   for hp in (None,0,1,2):
+    for first in (1,2):
+     with self.subTest(usb=usb,hp=hp,first=first):
+      baseline=dict(native,usb_gamepad_mode=usb,macro_disable=7,disable_speaker=0)
+      if hp is not None:baseline['ah_highpass']=hp
+      d=SettingsDocument();d.load(baseline)
+      for mode in (first,3-first,0):
+       previous=d.values['auto_haptics_enable']
+       d.values['auto_haptics_enable']=mode
+       d.companion_edit('auto_haptics_enable',previous,mode)
+       if mode:
+        target=dict((mix,replace)[mode-1])
+        if hp is None:target.pop('ah_highpass')
+        elif hp:target['ah_highpass']=hp
+        self.assertEqual(d.values,dict(baseline,**target,disable_speaker=1))
+      self.assertEqual(d.values,baseline)
+ def test_native_preset_keeps_custom_edits(self):
+  from studio_recommended import load_preset,initial_haptic_fields
+  native=load_preset('DS_Native.json')[1]
+  for mode in (1,2):
+   self.assertEqual(initial_haptic_fields(dict(native,auto_haptics_gate=27),mode),{})
+   d=SettingsDocument();d.load(native)
+   d.values.update(auto_haptics_gate=27,auto_haptics_enable=mode)
+   d.companion_edit('auto_haptics_enable',0,mode)
+   self.assertEqual(d.values['auto_haptics_gate'],27)
  def test_first_haptics_enable_keeps_the_customized_profile(self):
   from studio_recommended import FACTORY_AUDIO_HAPTIC_FIELDS
   d=SettingsDocument()

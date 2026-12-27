@@ -215,6 +215,30 @@ class RecoveryUITests(unittest.TestCase):
         self.assertTrue(e.uncertain);self.assertFalse(e.write_ready);self.assertFalse(e.doc.save_requested)
         self.assertTrue(e.doc.macro_changes)
 
+    def test_catalog_conflict_stops_active_save_before_any_writes(self):
+        e,c,_=self.prepare()
+        e.profile_catalog_revision=10
+        c.profile.return_value=dict(PROFILE,catalog_revision=11)
+        with self.assertRaisesRegex(RuntimeError,'슬롯'):
+            self.transaction(e,c,fresh(),True)
+        c.write_fields.assert_not_called()
+        c.save_slot.assert_not_called()
+
+    def test_host_volume_change_does_not_overwrite_or_block_unrelated_save(self):
+        e,c,_=self.prepare()
+        e.profile_revision='0100000012345678'
+        e.changed('auto_haptics_gain',100)
+        c.profile.return_value=dict(PROFILE,config_token='0100000087654321')
+        c.read_fields.return_value=(dict(e.doc.baseline,speaker_volume=42),[])
+        e.doc.baseline['speaker_volume']=e.doc.values['speaker_volume']=20
+        reloaded=fresh()
+        reloaded['values'].update(auto_haptics_gain=100,speaker_volume=42)
+        self.transaction(e,c,reloaded,True)
+        changes,current=c.write_fields.call_args.args
+        self.assertNotIn('speaker_volume',changes)
+        self.assertEqual(current['speaker_volume'],42)
+        c.save_slot.assert_called_once()
+
     def test_guarded_boot_save_keeps_slot_token_and_reports_conflict_without_a_retry(self):
         e,c,_=self.prepare();e.changed('auto_haptics_gain',100)
         c.guarded_profile_save=True

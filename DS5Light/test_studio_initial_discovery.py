@@ -115,6 +115,19 @@ class InitialDiscoveryTests(unittest.TestCase):
             self.assertTrue(p.initial_notification_pending)
             self.assertEqual(p.app.root.after.call_args.args[0],150)
 
+    def test_startup_timeout_rechecks_without_arrival_until_missing(self):
+        p=self.panel();p.app.hid_events_available=True;p.initial_deadline=110
+        with patch('studio_startup.time.monotonic',return_value=111):
+            p.finish_initial_read(None,failed=True)
+            self.assertEqual(p.app.root.after.call_args.args[0],30000)
+        with patch('studio_startup.time.monotonic',return_value=141):
+            p.initial_read()
+            p.task.assert_called_once()
+            p.app.root.after.reset_mock()
+            p.finish_initial_read(NO_HID_CANDIDATE)
+            p.app.root.after.assert_not_called()
+            self.assertFalse(p.retry_present)
+
     def test_notification_waits_for_settings_before_starting_discovery_window(self):
         p=self.panel()
         p.app.hid_events_available=True
@@ -156,6 +169,13 @@ class InitialDiscoveryTests(unittest.TestCase):
             p.finish_initial_read(NO_HID_CANDIDATE)
         p.app.root.after.assert_not_called()
         self.assertEqual(p.task.call_count,1)
+
+    def test_busy_hid_is_retryable_without_opening(self):
+        with patch('studio_startup.devices',return_value=[{'path':b'A','serial_number':'A'}]),patch('studio_startup._DEVICE_LOCK') as lock,patch('hid.device') as device:
+            lock.acquire.return_value=False
+            with self.assertRaises(TimeoutError):initial_profile(DeviceBinding(),lambda:False,10**15)
+            device.assert_not_called()
+            lock.release.assert_not_called()
 
     def test_failed_query_releases_handle_and_shared_lock(self):
         row={'path':b'A','serial_number':'A'};device=Mock();client=Mock()

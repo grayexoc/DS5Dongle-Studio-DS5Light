@@ -988,7 +988,7 @@ class StudioPanel(StartupDiscovery):
         initial_discovery=kind=='startup'
         if reopen:self._open_after_discover=False
         if kind=='startup':
-            result=self.finish_initial_read(result if not error else None)
+            result=self.finish_initial_read(result if not error else None,failed=bool(error))
             if result is None:
                 self.render();self.app.last_render=None;self.app.render()
                 if self._start_callback is not None:self._begin_start_check()

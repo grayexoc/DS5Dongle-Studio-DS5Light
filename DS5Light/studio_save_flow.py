@@ -186,6 +186,7 @@ class SaveFlow:
                 if all(key in values and equal_value(values[key], previous)
                        for key, previous in self.doc.baseline.items()):
                     self.profile_revision = revision
+                    self.profile_catalog_revision = fresh['profile'].get('catalog_revision')
         # Keep unrelated profile edits staged. The shared action never sends
         # fields, the per-profile enable mask, save_flash or save_slot.
         self.doc.macros=copy.deepcopy(fresh['macros']);self.doc.macro_baseline=copy.deepcopy(fresh['macros'])

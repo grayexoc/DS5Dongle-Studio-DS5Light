@@ -817,7 +817,11 @@ void pico_cmd_set(uint8_t cmd_id, uint8_t const *buffer, uint16_t bufsize) {
                 // Tagged clients may write a slot without selecting it.
                 const bool preserve_active = bufsize >= 61 && buffer[17] == 1;
                 const bool guarded = bufsize >= 61 && buffer[18] == 'S' && buffer[19] == '1';
-                if (guarded && !profile_save_guard_matches(buffer + 20)) buf[2] = 3;
+                const bool check_catalog = guarded && buffer[29] == 'C' && buffer[30] == '1';
+                uint32_t expected_catalog = 0;
+                if (check_catalog) memcpy(&expected_catalog, buffer + 31, sizeof(expected_catalog));
+                if ((guarded && !profile_save_guard_matches(buffer + 20)) ||
+                    (check_catalog && expected_catalog != slot_catalog_revision())) buf[2] = 3;
                 else if (slot_save(idx, buffer + 1, nlen, !preserve_active)) buf[2] = 0x00;
                 buf[3] = idx;
             }
@@ -1235,7 +1239,7 @@ void pico_cmd_set(uint8_t cmd_id, uint8_t const *buffer, uint16_t bufsize) {
 
         case 0x22: {
             // Read-only probe for the write-tag layout version.
-            uint8_t reply[63]{0x66, 0x22, 0, 1, 7}; // preserve active, guarded saves, slot deletion
+            uint8_t reply[63]{0x66, 0x22, 0, 1, 15}; // preserve active, guarded saves, delete, catalog guard
             echo_settings_write_tag(reply, buffer, bufsize);
             pico_settings_reply.assign(reply, reply + sizeof(reply));
             break;
@@ -1394,6 +1398,7 @@ void pico_cmd_set(uint8_t cmd_id, uint8_t const *buffer, uint16_t bufsize) {
             memcpy(buf + 46, "SLT1", 4);
             const uint32_t slot_revision = slot_catalog_revision();
             memcpy(buf + 50, &slot_revision, sizeof(slot_revision));
+            memcpy(buf + 54, "BWR1", 4);
             // Keep metadata replies on 0x81; 0x84 carries slot commands.
             pico_portal_reply.assign(buf, buf + sizeof(buf));
             break;
@@ -1507,8 +1512,18 @@ void pico_cmd_set(uint8_t cmd_id, uint8_t const *buffer, uint16_t bufsize) {
             uint8_t buf[63]{}; buf[0] = 0x66; buf[1] = 0x0b; buf[2] = 0x01;
             if (bufsize >= 1) {
                 Config_body nc = get_config();
-                const uint8_t n = buffer[0];
-                uint16_t off = 1; bool ok = true;
+                const bool guarded = (buffer[0] & 0x80) != 0;
+                const uint8_t n = buffer[0] & 0x7f;
+                uint16_t off = guarded ? 6 : 1;
+                bool ok = bufsize >= off;
+                if (guarded && ok) {
+                    uint8_t slot;
+                    bool edited;
+                    active_profile_get(slot, edited, nullptr);
+                    const uint32_t revision = config_revision();
+                    ok = slot == buffer[1] && memcmp(buffer + 2, &revision, sizeof(revision)) == 0;
+                    if (!ok) buf[2] = 3;
+                }
                 for (uint8_t i2 = 0; i2 < n && ok; ++i2) {
                     if ((uint16_t)(off + 2) > bufsize) { ok = false; break; }
                     const uint8_t fid = buffer[off];

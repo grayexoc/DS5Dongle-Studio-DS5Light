@@ -7,6 +7,9 @@ from device_binding import resolve_hid
 from studio_profile_events import ProfileEvents
 
 
+class PicoAbsent(RuntimeError):pass
+
+
 def read_current(identity,previous=None,full=False,*,binding=None):
     import hid
     if not _DEVICE_LOCK.acquire(blocking=False):return None
@@ -24,7 +27,7 @@ def read_current(identity,previous=None,full=False,*,binding=None):
                 from windows_device_identity import hid_container
                 rows=[dict(row,container_id=row.get('container_id') or hid_container(row['path'])) for row in rows]
             if binding is None:target=resolve_hid(rows,identity.hid_path,identity.serial,identity.container_id)
-            if target is None:raise RuntimeError(_ui_tr('선택한 Pico 재연결 대기'))
+            if target is None:raise PicoAbsent(_ui_tr('선택한 Pico 재연결 대기'))
             device=hid.device()
             try:device.open_path(target['path'])
             except Exception:
@@ -101,8 +104,7 @@ class ProfileWatch:
                 if error:delay=(.5,1.,2.,5.)[min(self.recovery_attempts-1,3)]
                 else:delay=.2 if not data else self.INTERVAL
                 if error and now+delay>=self.recovery_until:
-                    delay=(self.EVENT_SAFETY_INTERVAL if error is TimeoutError or not self.event_discovery
-                           else float('inf'))
+                    delay=float('inf') if error is PicoAbsent and self.event_discovery else self.EVENT_SAFETY_INTERVAL
                 if data and self.extended and self.events.healthy:delay=self.EVENT_SAFETY_INTERVAL
                 self.next_check=now+delay
         if self.discovery_pending and not paused and not self.busy:
@@ -122,9 +124,8 @@ class ProfileWatch:
         self.busy=True;self.next_check=now+self.INTERVAL
         def work():
             try:self.results.put((generation,read_current(identity,previous,full,binding=binding),None))
-            except TimeoutError:self.results.put((generation,None,TimeoutError))
-            except Exception as exc:self.results.put((generation,None,str(exc)))
+            except Exception as exc:self.results.put((generation,None,type(exc)))
         try:start_thread(threading.Thread(target=work,name='DS5Light-profile-watch',daemon=True))
-        except Exception as exc:self.results.put((generation,None,str(exc)))
+        except Exception as exc:self.results.put((generation,None,type(exc)))
         return result
     def close(self):self.closed=True;self.generation+=1;self.events.close()

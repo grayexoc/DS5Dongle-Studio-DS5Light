@@ -2843,6 +2843,11 @@ class App:
         editor_revision_changed = bool(not editor.external_stale and revision and editor.path == path and editor.profile_revision
                                        and revision != editor.profile_revision)
 
+        if editor_revision_changed and editor.doc.dirty and not route_changed:
+            from studio_slots import checksum_only_change
+            if checksum_only_change(editor.profile_revision,revision):
+                editor_revision_changed=False
+
         refresh_editor=observes_editor and (reconnect or editor.path!=path and not editor.external_stale)
         if observes_editor and (editor.loaded or editor.built and refresh_editor):
 
