@@ -5,9 +5,9 @@
 ## Package and firmware
 
 
-Use the complete `DS5Light-win-x64-v1.2.10.zip` package on Windows 10/11 x64. Extract it into a writable folder, keep `_internal` beside `DS5Light.exe`, and run the executable. Python is not required for the packaged app.
+Use the complete `DS5Light-win-x64-v1.2.11.zip` package on Windows 10/11 x64. Extract it into a writable folder, keep `_internal` beside `DS5Light.exe`, and run the executable. Python is not required for the packaged app.
 
-This app build is v1.2.10 and supports Studio firmware v61. Firmware is a separate release attachment: `ds5-studio-light_v61.uf2`. That attachment is for Raspberry Pi Pico 2 W; it is not for RP2040 Pico W or Waveshare boards. The app does not flash firmware automatically.
+This app build is v1.2.11 and supports Studio firmware v62. Firmware is a separate release attachment: `ds5-studio-light_v62.uf2`. That attachment is for Raspberry Pi Pico 2 W; it is not for RP2040 Pico W or Waveshare boards. The app does not flash firmware automatically.
 
 Back up current settings and slots before changing firmware or saving profiles. This fork's additional settings and diagnostics require corresponding firmware support. An existing compatible Studio installation may support basic audio forwarding without all of these additions. A flash_nuke reset is not part of the routine setup.
 
@@ -18,7 +18,7 @@ Back up current settings and slots before changing firmware or saving profiles. 
 
 1. Connect the dongle and controller. Stop DS5Light audio processing and any other application sending audio to the dongle before saving settings.
 2. Open **Studio settings** (`Studio설정`). The app reads the current configuration when entering the tab; use **Refresh** if the device or profile has changed. If multiple devices are listed, select the intended device.
-3. Open **Recommended presets** and choose one of the three included presets. Their files are in `Studio Presert` next to the executable:
+3. Open **Recommended presets** and choose one of the three included presets. Their files are in `Studio Presets` next to the executable:
 
 | File | App preset | Purpose |
 | --- | --- | --- |

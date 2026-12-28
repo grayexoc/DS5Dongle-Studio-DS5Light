@@ -41,6 +41,8 @@ bool bt_dse_profiles_ready();
 constexpr unsigned BT_INTERRUPT_PAYLOAD_MAX = 398;
 bool bt_link_health_task(uint32_t now);
 bool bt_input_stale();
+bool bt_input_seen();
+bool bt_radio_unresponsive(uint32_t now, bool paused);
 void bt_write(const uint8_t *data, uint16_t len);
 void bt_get_signal_strength(int8_t *rssi);
 bool bt_signal_valid();

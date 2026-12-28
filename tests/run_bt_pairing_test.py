@@ -44,10 +44,12 @@ uint16_t acl_handle=0,hid_control_cid=0,hid_interrupt_cid=0;
 bool link_encrypted, hid_control_open, hid_interrupt_open, hid_channels_failed;
 struct {void clear(){}} pairing_backup;
 bool new_pair, device_found, bt_inquiring;
+struct { void event(uint32_t){} } radio_watch;
 int requests, accepts, declines, disconnects, completed, searches, failure, scan_error;
 bool bt_is_connected(){return acl_handle!=0;}
 bool bt_disconnect(){++disconnects;return true;}
 void manual_power_note_activity(){}
+void manual_power_expect_disconnect(){}
 int gap_inquiry_start(uint8_t units){assert(units>0&&units<=30);++searches;return scan_error;}
 int l2cap_packet_handler, control_fifo;
 int l2cap_create_channel(int,bd_addr_t,int psm,int,uint16_t *cid){

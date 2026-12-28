@@ -219,7 +219,10 @@ def collect_snapshot(device, identity, audio_stats=None, cancel=lambda: False):
     try:
         firmware = client.metadata(5)
         report['firmware'] = firmware.hex()
+        from app_version import firmware_build
+        report['firmware_build']=firmware_build(firmware) or None
         report['profile'] = client.profile(include_revision=True)
+        report['guarded_bulk_supported']=bool(report['profile'].get('guarded_bulk'))
         report['status'] = decode_status(tagged_command(client, 0x1e, 0), firmware)
     except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
         report['diagnostic_error'] = str(exc)

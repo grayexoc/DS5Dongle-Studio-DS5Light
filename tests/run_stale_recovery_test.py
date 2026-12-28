@@ -23,6 +23,10 @@ int sleeps=0;
 bool bt_is_connected(){return online;}
 bool bt_is_ready(){return online && raw_ready;}
 bool bt_input_stale(){return online && stale;}
+bool bt_input_seen(){return true;}
+bool radio_dead=false;
+bool bt_radio_unresponsive(uint32_t,bool paused){return radio_dead && !paused;}
+bool usb_reconnect_pending(){return false;}
 bool tud_suspended(){return suspended;}
 bool wake_host_is_suspended(){return false;}
 int attempts=0;
@@ -43,10 +47,21 @@ uint32_t get_absolute_time(){return t;}
 uint32_t to_ms_since_boot(uint32_t x){return x;}
 void tight_loop_contents(){}
 """ + s[s.index('constexpr uint32_t kResumeMagic'):s.index('void cancel_sleep')] + ''.join(
-    function(key) for key in ('void remember_active_slot()', 'void recover_link(', 'bool manual_power_boot_is_resume()',
+    function(key) for key in ('void manual_power_expect_disconnect()', 'void remember_active_slot()', 'void recover_link(', 'bool manual_power_boot_is_resume()',
                               'void manual_power_note_activity(', 'void manual_power_task()')) + r"""
 void step(uint32_t now){ t=now; manual_power_task(); }
 int main(){
+ automatic=true;awake_until_ms=30000;
+ step(500);stale=true;step(1000);step(3999);assert(recovery_seconds==1);
+ stale=false;step(4000);assert(!recovery_seconds);
+ manual_power_expect_disconnect();online=false;step(4200);step(7300);
+ assert(!rollbacks);
+ online=true;step(10000);online=false;step(11000);step(13999);
+ try {step(14000);assert(false);}catch(int){}
+ assert(rollbacks==1 && manual_power_boot_is_resume());
+ step(44000);assert(sleeps==1);
+ recovery_used=armed=losing=link_seen=false;power_state=PowerState::Searching;
+ rollbacks=sleeps=0;automatic=false;online=true;
  LinkHealth h;
  h.input(0);assert(h.check(750,false)==LinkHealth::Neutral);
  h.last_progress=11999;
@@ -65,13 +80,17 @@ int main(){
  try {step(68002);assert(false);}catch(int){}
  assert(manual_power_boot_is_resume() && recovery_used && resume_slot==3 && resume_fingerprint==456);
  stale=false;step(70000);stale=true;step(71000);step(95000);assert(!sleeps);
- automatic=true;step(96000);assert(sleeps==1);
+ automatic=true;step(96000);assert(!sleeps);step(100000);assert(sleeps==1);
  automatic=false;stale=false;step(100000);step(159999);assert(recovery_used);
  step(160000);assert(!recovery_used);
  stale=true;step(161000);online=false;step(162000);step(200000);
  assert(!link_seen && sleeps==1);
  online=true;stale=false;step(0xfffff000u);stale=true;step(0xfffffff0u);
  step(17983);try {step(17984);assert(false);}catch(int){}
+ online=false;radio_dead=true;automatic=false;recovery_used=false;
+ suspended=true;step(18000);suspended=false;saving=true;step(18001);
+ saving=false;try {step(18002);assert(false);}catch(int){}
+ recovery_used=true;step(18003);
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

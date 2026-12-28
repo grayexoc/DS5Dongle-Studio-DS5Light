@@ -6,6 +6,19 @@ from studio_fields import FIELDS
 from studio_scope import EDITABLE,LIGHTBAR_FIELDS,RUMBLE_FIELDS,config_version
 from studio_settings_protocol import validate_changes
 from studio_records import effect_states,macro_records
+def reconcile_draft(baseline, changes, current):
+    from studio_settings_protocol import field_matches
+    restored, applied, conflicts = {}, set(), set()
+    for key, value in changes.items():
+        if key in current and field_matches(key,current[key],value):
+            applied.add(key)
+        elif key in current and key in baseline and current[key]==baseline[key]:
+            restored[key]=value
+        else:
+            conflicts.add(key)
+    return restored, applied, conflicts
+
+
 class SettingsDocument:
     def __init__(self):
         self._companions={};self._gain_before_policy=None;self.baseline={};self.values={};self.effects={};self.effect_baseline={};self.macros={};self.macro_baseline={};self.extra={};self.unsaved=False;self.save_requested=False;self.macros_pending_flash=False

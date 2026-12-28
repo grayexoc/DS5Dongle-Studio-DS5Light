@@ -34,7 +34,7 @@
 #define WAKE_SETTLE_US        150000   // 150 ms — let host finish USB re-init
 #define WAKE_KEY_HOLD_US       80000   // 80 ms keydown -> keyup gap
 #define WAKE_KEY_UP_SETTLE_US 200000   // 200 ms between attempts (or before DONE)
-#define WAKE_REQUEST_TIMEOUT_US 5000000
+#define WAKE_REQUEST_TIMEOUT_US 10000000
 #define WAKE_KEY_ATTEMPTS     2
 #define WAKE_POWEROFF_DEBOUNCE_US 3000000 // 3s: only power off the controller after a
                                           // sustained suspend (real sleep); ignore brief
@@ -105,6 +105,7 @@ static volatile bool poll_recovered_pending = false;
 static volatile bool bt_link_up = false;
 
 static void resume_drive_start(void) {
+    (void)usb_hw->sof_rd;
     dcd_remote_wakeup(0);
     resume_drive_until = time_us_64() + RESUME_DRIVE_US;
     resume_last_try    = time_us_64();
@@ -147,6 +148,7 @@ static void enter_state(wake_state_t s) {
 
 static void request_host_wake(const char *reason) {
     resume_tries = 0;                       // new wake episode
+    if (host_suspended) (void)usb_hw->sof_rd;
     bool ok = tud_remote_wakeup();
     if (ok) { resume_drive_until = time_us_64() + RESUME_DRIVE_US;
               resume_last_try = time_us_64(); resume_tries = 1; }
@@ -195,6 +197,13 @@ void wake_init(void) {
 void wake_note_usb_reconnect(void) {
     manual_power_note_activity();
     reconnect_until_us = time_us_64() + WAKE_RECONNECT_GRACE_US;
+    suspend_at_us = 0;
+}
+
+static void note_host_resume(uint64_t now) {
+    if (host_suspended && state == WAKE_REQUESTED) state_entered_us = now;
+    host_suspended = false;
+    host_resumed_event = true;
     suspend_at_us = 0;
 }
 
@@ -260,18 +269,14 @@ extern "C" void tud_resume_cb(void) {
     cur.end_state = (uint8_t)state;
     g_wake_cycle = cur;               // close the record for this sleep
     WAKE_DBG("tud_resume_cb state=%s", wake_state_name(state));
-    host_suspended = false;
-    host_resumed_event = true;
-    suspend_at_us = 0; // resumed before the debounce elapsed -> cancel the power-off
+    note_host_resume(time_us_64());
 }
 
 extern "C" void tud_mount_cb(void) {
     mute[0] = 0;
     WAKE_DBG("tud_mount_cb state=%s", wake_state_name(state));
     macro_suspend(false);
-    host_suspended = false;
-    host_resumed_event = true;
-    suspend_at_us = 0;
+    note_host_resume(time_us_64());
     reconnect_until_us = 0; // reconnect finished re-enumerating; end the grace early
 }
 
@@ -387,8 +392,7 @@ void wake_task(void) {
         } else if (!tu_susp && host_suspended) {
             // Symmetric case: a missed RESUME would otherwise leave us convinced
             // the host is asleep and keep disconnecting a controller in use.
-            host_suspended = false;
-            suspend_at_us = 0;
+            note_host_resume(now);
             if (poll_recovered_pending) { g_wake_diag.recovered_suspends++; poll_recovered_pending = false; }
             g_wake_diag.recovered_resumes++;
             WAKE_DBG("tud_suspended()=0 but still flagged suspended -> recovered");
@@ -400,6 +404,7 @@ void wake_task(void) {
     // battery-save, not part of the wake-UP path. A transient hub suspend will already have
     // been cancelled by tud_resume_cb / tud_mount_cb before this fires.
     if (suspend_at_us != 0 && bt_link_up && host_suspended && now >= suspend_at_us &&
+        (state != WAKE_REQUESTED || !get_config().enable_wake) &&
         now - suspend_at_us >= suspend_timeout_us(link_started_us, suspend_at_us)) {
         // Drop the LINK rather than asking the controller to power itself off.
         // bt_power_off_controller() queues a feature report that the DualSense has
@@ -479,7 +484,7 @@ void wake_task(void) {
                 if (cur.reissues < 255) cur.reissues++;
                 WAKE_DBG("no resume yet -> re-issuing (try %u)", (unsigned)resume_tries);
             } else if (now - entered > WAKE_REQUEST_TIMEOUT_US) {
-                WAKE_DBG("REQUESTED timeout 5s -> DONE (no resume signaling; may have already woken)");
+                WAKE_DBG("REQUESTED timeout 10s -> DONE (no resume signaling; may have already woken)");
                 critical_section_enter_blocking(&wake_cs);
                 enter_state(WAKE_DONE);
                 critical_section_exit(&wake_cs);

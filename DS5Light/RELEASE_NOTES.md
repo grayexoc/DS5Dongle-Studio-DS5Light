@@ -1,3 +1,27 @@
+# v1.2.11
+
+### English
+
+Use `DS5Light-win-x64-v1.2.11.zip` with `ds5-studio-light_v62.uf2` for Raspberry Pi Pico 2 W.
+
+- **Connection recovery.** If an established link drops unexpectedly for three seconds, the Pico restarts once to reconnect. If recovery fails, it follows your sleep setting.
+- **OLED.** Animated dots next to “Connecting” show when the Pico is searching for a controller.
+- **Audio haptics.** The app shows the applied gain and indicates when output protection limits it.
+- **Settings and diagnostics.** You can choose a writable settings location when the app folder is read-only. Build IDs help identify the installed app and firmware.
+
+**If you’re using DS5Light for the first time or upgrading from a version earlier than v1.2.2**, apply the Mix or Replace preset under **Studio settings → Profile slots → Recommended presets** before using audio haptics. Back up the destination slot before saving. Haptic strength depends on Windows and game volume.
+
+### 한국어
+
+Windows 앱 `DS5Light-win-x64-v1.2.11.zip`과 Raspberry Pi Pico 2 W용 펌웨어 `ds5-studio-light_v62.uf2`를 함께 사용하세요.
+
+- **연결 복구.** 사용 중 예기치 않게 연결이 끊긴 상태가 3초간 이어지면 Pico가 한 번 재부팅해 다시 연결을 시도합니다. 복구되지 않으면 미연결 시 최대 절전 설정을 따릅니다.
+- **OLED.** 컨트롤러를 찾는 동안 화면 중앙에 ‘Connecting’과 움직이는 점을 표시합니다.
+- **오디오햅틱.** 실제 적용 중인 배율을 표시하고 출력 보호로 세기가 제한되면 ‘보호’ 표시가 나타납니다.
+- **설정과 진단.** 앱 폴더가 읽기 전용이면 다른 위치에 설정을 저장할 수 있습니다. 앱과 펌웨어의 빌드 ID로 설치한 버전을 구분할 수 있습니다.
+
+**처음 사용하거나 v1.2.2보다 오래된 버전에서 업그레이드하는 경우**, 오디오햅틱 사용 전에 **Studio 설정 → 프로필 슬롯 → 추천 프리셋**에서 믹스 또는 대체 프리셋을 적용하세요. 저장하기 전에 대상 슬롯을 백업하세요. 햅틱 세기는 Windows와 게임 음량의 영향을 받습니다.
+
 # v1.2.10
 
 ### English

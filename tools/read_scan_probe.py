@@ -39,12 +39,26 @@ def decode(reply):
     return values
 
 
+def ab_variant(client, data):
+    from app_version import firmware_build
+    build = firmware_build(client.metadata(5))
+    if not build.endswith(('-BASE', '-FAST')):
+        raise SystemExit('Expected the SPI comparison firmware.')
+    if not data.get('active') or data.get('monitoring') is not False:
+        raise SystemExit('Connect the controller and stop any active scan monitor first.')
+    return build
+
+
 def main():
     import hid
     parser = argparse.ArgumentParser()
     parser.add_argument('--seconds', type=int, default=0,
                         help='Enable temporary diagnostics for this duration. Zero reads status only.')
+    parser.add_argument('--spi-ab', action='store_true',
+                        help='Require a BASE or FAST build and check session continuity.')
     args = parser.parse_args()
+    if args.spi_ab and not args.seconds:
+        parser.error('Use --spi-ab with a positive duration')
     if not 0 <= args.seconds <= 3600:
         parser.error('Use 0 to 3600 seconds')
     with _DEVICE_LOCK:
@@ -69,14 +83,27 @@ def main():
         try:
             device.open_path(row['path'])
             client = SettingsClient(device)
-            start = time.monotonic()
             data = decode(tagged_command(client, 0x1e, 9))
+            if args.spi_ab:
+                build = ab_variant(client, data)
+                session = data['session']
+                first = None
+            start = time.monotonic()
             temporary = args.seconds > 0 and 'monitoring' in data
             try:
                 while True:
                     if temporary:
                         data = decode(tagged_command(client, 0x1e, 10))
                     elapsed = time.monotonic() - start
+                    if args.spi_ab:
+                        if data['session'] != session or not data['active'] or not data.get('monitoring'):
+                            raise SystemExit('Connection or monitor changed. Discard this run.')
+                        if first is None:
+                            first = elapsed
+                            reports = data['bt_reports']
+                        data['build'] = build
+                        if elapsed > first:
+                            data['bt_hz'] = round((data['bt_reports'] - reports) / (elapsed - first), 2)
                     print(json.dumps(dict(seconds=round(elapsed, 3), **data)), flush=True)
                     if elapsed >= args.seconds:
                         break

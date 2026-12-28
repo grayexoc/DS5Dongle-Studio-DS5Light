@@ -24,16 +24,16 @@ class ReleaseMetadataTests(unittest.TestCase):
                           and any(isinstance(t, ast.Name) and t.id == 'PRESETS' for t in n.targets))
         filenames = [ast.literal_eval(row.elts[0]) for row in assignment.value.elts]
         build = (ROOT / 'build.ps1').read_text(encoding='utf-8-sig')
-        for name in ('SETUP.md', 'SETUP_KO.md', 'Studio Presert/README.txt', 'Studio Presert/README_KO.txt'):
+        for name in ('SETUP.md', 'SETUP_KO.md', 'Studio Presets/README.txt', 'Studio Presets/README_KO.txt'):
             text = (ROOT / name).read_text(encoding='utf-8-sig')
             for filename in filenames:
-                self.assertTrue((ROOT / 'Studio Presert' / filename).is_file())
+                self.assertTrue((ROOT / 'Studio Presets' / filename).is_file())
                 self.assertIn(filename, text)
                 self.assertIn(filename, build)
         defaults = json.loads((ROOT / 'default_config.json').read_text(encoding='utf-8-sig'))
         self.assertFalse(defaults['bypass'])
         for mode, filename in ((1, 'Audio_Haptic_01.json'), (2, 'Audio_Haptic_02.json')):
-            preset = json.loads((ROOT / 'Studio Presert' / filename).read_text(encoding='utf-8-sig'))
+            preset = json.loads((ROOT / 'Studio Presets' / filename).read_text(encoding='utf-8-sig'))
             for section in ('fields', 'settings'):
                 self.assertEqual(preset[section]['auto_haptics_enable'], mode)
                 self.assertEqual(preset[section]['ah_dsp_source'], 0)
@@ -52,7 +52,7 @@ class ReleaseMetadataTests(unittest.TestCase):
                      'MAPPING_GUIDE_KO.md', 'DPI_LAYOUT_KO.md', 'README_KO.txt', 'README.txt'):
             self.assertNotIn(name, build)
         guide = (ROOT / 'PACKAGE_README.md').read_text(encoding='utf-8')
-        for entry in ('## 한국어', '## English', 'DS5Light.exe', 'Studio Presert', 'LICENSES/'):
+        for entry in ('## 한국어', '## English', 'DS5Light.exe', 'Studio Presets', 'LICENSES/'):
             self.assertIn(entry, guide)
 
 

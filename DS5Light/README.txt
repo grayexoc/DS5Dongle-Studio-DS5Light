@@ -23,7 +23,7 @@ Game presets use LocalAppData/DS5Light/presets.json. UI language uses LocalAppDa
 The Studio slot list reads profiles stored on the dongle. Loading a slot may also change triggers, gyro and other settings in that profile.
 Without a saved profile selected, the Load button queries the available profiles again.
 In Studio settings → Profile slots → Recommended presets, review Mix or Replace, choose a save slot, then Save and use. Stop dongle audio and back up the destination slot first. Existing slots are not upgraded automatically.
-Studio Presert contains DS_Native.json, Audio_Haptic_01.json and Audio_Haptic_02.json.
+Studio Presets contains DS_Native.json, Audio_Haptic_01.json and Audio_Haptic_02.json.
 Only audio-haptics fields in the current configuration change; current triggers, gyro and macros remain. The resulting current configuration replaces the chosen slot, including its other settings.
 Use these presets as the comparison reference, with the app filter on, background reduction / impact preservation of 40% / 90% for Mix or 50% / 95% for Replace and app strength 1x (100%). Both use Front input; Mix also combines raw rear native haptics. Perceived response depends on Windows and game/application volume; other settings assume defaults unless specified.
 

@@ -56,11 +56,32 @@ $ds5DataFiles = @(
 $ds5BundleArguments = @('--noconfirm','--clean','--onedir','--windowed','--name','DS5Light','--distpath','dist','--icon','assets/dslight.ico','--manifest','DS5Light.manifest','--add-binary','ProcessCapture.exe;.','--exclude-module','matplotlib','--exclude-module','pandas','--exclude-module','torch','--exclude-module','IPython')
 foreach ($ds5DataFile in $ds5DataFiles) { $ds5BundleArguments += @('--add-data',$ds5DataFile) }
 $ds5BundleArguments += @('--add-binary','StudioExclusiveRender.exe;.')
+$versionResource = Join-Path $env:TEMP 'app-version.txt'
+$versionTuple = $ds5AppVersion.Replace('.',',') + ',0'
+@"
+VSVersionInfo(ffi=FixedFileInfo(filevers=($versionTuple), prodvers=($versionTuple),
+ mask=63, flags=0, OS=0x40004, fileType=1, subtype=0, date=(0,0)),
+ kids=[StringFileInfo([StringTable('040904B0',[
+ StringStruct('FileDescription','DS5Light Studio'),StringStruct('FileVersion','$ds5AppVersion'),
+ StringStruct('ProductName','DS5Light'),StringStruct('ProductVersion','$ds5AppVersion'),
+ StringStruct('OriginalFilename','DS5Light.exe')])]),VarFileInfo([VarStruct('Translation',[1033,1200])])])
+"@ | Set-Content -LiteralPath $versionResource -Encoding ascii
+$ds5BundleArguments += @('--version-file',$versionResource)
 $ds5BundleArguments += 'app.py'
 & $ds5BuildPython -m PyInstaller @ds5BundleArguments
 if ($LASTEXITCODE -ne 0) { throw '빌드 실패' }
 # Windows 10/11 uses the operating system UCRT; omit locally collected OS DLLs.
 $ds5Internal = (Resolve-Path 'dist/DS5Light/_internal').Path
+$sourceId = 'unknown'
+if (Get-Command git -ErrorAction SilentlyContinue) {
+    $headId = git rev-parse --short=10 HEAD 2>$null
+    if ($LASTEXITCODE -eq 0 -and $headId -match '^[0-9a-f]+$') {
+        $sourceId = $headId
+        $changes = git status --porcelain --untracked-files=normal
+        if ($LASTEXITCODE -ne 0 -or $changes) { $sourceId += '-dirty' }
+    }
+}
+Set-Content -LiteralPath (Join-Path $ds5Internal 'build-id.txt') -Value $sourceId -Encoding ascii
 Get-ChildItem -LiteralPath $ds5Internal -File | Where-Object { $_.Name -eq 'ucrtbase.dll' -or $_.Name -like 'api-ms-win-*.dll' } | ForEach-Object {
     if ($_.DirectoryName -ne $ds5Internal) { throw 'Unexpected DLL location' }
     Remove-Item -LiteralPath $_.FullName
@@ -73,10 +94,10 @@ if ($LASTEXITCODE -ne 0) { throw '라이선스 고지 준비 실패' }
 # Ship one bilingual start guide and keep the three editable Studio profiles accessible.
 Copy-Item -LiteralPath 'PACKAGE_README.md' -Destination 'dist/DS5Light/README.md'
 Copy-Item -LiteralPath 'default_config.json' -Destination 'dist/DS5Light'
-$ds5PresetOutput = Join-Path $PSScriptRoot 'dist/DS5Light/Studio Presert'
+$ds5PresetOutput = Join-Path $PSScriptRoot 'dist/DS5Light/Studio Presets'
 New-Item -ItemType Directory -Force -Path $ds5PresetOutput | Out-Null
 foreach ($ds5PresetName in @('DS_Native.json','Audio_Haptic_01.json','Audio_Haptic_02.json')) {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Studio Presert/$ds5PresetName") -Destination $ds5PresetOutput
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Studio Presets/$ds5PresetName") -Destination $ds5PresetOutput
 }
 $ds5RetiredRecommendations = Join-Path $PSScriptRoot 'dist/DS5Light/recommend-slots.json'
 if (Test-Path -LiteralPath $ds5RetiredRecommendations) { Remove-Item -LiteralPath $ds5RetiredRecommendations }
@@ -89,4 +110,6 @@ if (Test-Path -LiteralPath $ds5OldPreferences) { Remove-Item -LiteralPath $ds5Ol
 $ds5RetiredGuide = Join-Path $PSScriptRoot 'dist/DS5Light/EXPERIMENTAL_KO.md'
 if (Test-Path -LiteralPath $ds5RetiredGuide) { Remove-Item -LiteralPath $ds5RetiredGuide }
 Compress-Archive -Path 'dist/DS5Light' -DestinationPath $ds5PackagePath
+$hash=(Get-FileHash -Algorithm SHA256 -LiteralPath $ds5PackagePath).Hash.ToLowerInvariant()
+"$hash  $(Split-Path -Leaf $ds5PackagePath)" | Set-Content -LiteralPath "$ds5PackagePath.sha256" -Encoding ascii
 Write-Output "Package: $ds5PackagePath"

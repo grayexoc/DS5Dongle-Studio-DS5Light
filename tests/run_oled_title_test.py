@@ -28,7 +28,46 @@ int title_offset=0;
 '''
 code += '#define PICO_PROGRAM_VERSION_STRING "' + version + '"\n'
 code += function('void set_pixel(') + '\n' + function('void draw_title(')
+for sig in ('void draw_text(', 'void draw_centered(', 'void draw_connecting('):
+    code += '\n' + function(sig)
 code += r'''
+namespace search_test {
+uint32_t clock_ms, last_frame_ms;
+bool suspended, ready, seen, stale, panel_enabled, panel_wake_pending, panel_in_sync;
+bool frame_transfer_pending, status_refresh_requested;
+unsigned transfer_row, writes, normal, countdown;
+uint32_t get_absolute_time(){return clock_ms;}
+uint32_t to_ms_since_boot(uint32_t t){return t;}
+void poll_buttons(uint32_t){}
+void reset_graph_state(){}
+bool wake_host_is_suspended(){return suspended;}
+bool bt_is_connected(){return ready;}
+bool bt_is_ready(){return ready;}
+bool bt_input_seen(){return seen;}
+bool bt_input_stale(){return stale;}
+unsigned manual_power_recovery_seconds(){return countdown;}
+void oled_status_prepare_sleep(){panel_enabled=false;}
+void flush_frame(){++writes;frame_transfer_pending=false;}
+void draw_status(){++normal;}
+'''
+code += function('void oled_status_loop(')
+code += r'''
+void run(){
+    clock_ms=UINT32_MAX-200;
+    oled_status_loop();
+    auto tick=[](){clock_ms+=125;oled_status_loop();};
+    tick();tick();assert(writes==1);
+    tick();assert(writes==2);
+    ready=true;tick();assert(normal==0);
+    seen=true;tick();assert(normal==1);
+    stale=true;countdown=3;tick();tick();assert(writes==4);
+    countdown=2;tick();assert(writes==5);
+    ready=false;suspended=true;tick();assert(!panel_enabled && writes==5);
+    suspended=false;tick();assert(panel_enabled && writes==6);
+    countdown=0;tick();assert(writes==7 && normal==1);
+    ready=true;stale=false;tick();assert(normal==2);
+}
+}
 void check(uint32_t now) {
     memset(framebuffer,0,sizeof(framebuffer));
     draw_title(now);
@@ -45,6 +84,18 @@ void check(uint32_t now) {
     }
 }
 int main() {
+    const char *frames[]={"Connecting.","Connecting..","Connecting...","Connecting.."};
+    uint8_t expected[sizeof(framebuffer)];
+    for(unsigned i=0;i<5;++i) {
+        memset(framebuffer,0,sizeof(framebuffer));
+        if(i==4) draw_centered(28,"RECOVERY 3s");
+        else draw_text(25,28,frames[i]);
+        memcpy(expected,framebuffer,sizeof(expected));
+        memset(framebuffer,255,sizeof(framebuffer));
+        draw_connecting(i%4,i==4?3:0);
+        assert(!memcmp(expected,framebuffer,sizeof(expected)));
+    }
+    search_test::run(); title_step_ms=0; title_offset=0;
     check(0);check(999);assert(title_offset==0);
     check(1000);assert(title_offset==1);
     check(1124);assert(title_offset==1);

@@ -52,6 +52,11 @@ message(STATUS "DS5Dongle build target -- PICO_BOARD_HEADER_DIRS=${PICO_BOARD_HE
 #set(PICO_CYW43_SUPPORTED 1)
 #set(PICO_CYW43_ARCH_THREADSAFE_BACKGROUND 1)
 
+set(DS5_SPI_AB "OFF" CACHE STRING "Pico 2 W SPI comparison: OFF, BASE or FAST")
+set_property(CACHE DS5_SPI_AB PROPERTY STRINGS OFF BASE FAST)
+if(NOT DS5_SPI_AB MATCHES "^(OFF|BASE|FAST)$")
+    message(FATAL_ERROR "Invalid DS5_SPI_AB")
+endif()
 option(ENABLE_SERIAL "Enable USB CDC serial printf output" OFF)
 if (ENABLE_SERIAL)
         set(ENABLE_SERIAL_VALUE 1)
@@ -128,6 +133,17 @@ add_executable(ds5-bridge
         src/state_mgr.cpp
         src/ram_mem.c
 )
+
+if(DS5_SPI_AB STREQUAL "FAST")
+    if(NOT PICO_BOARD STREQUAL "pico2_w" OR NOT PICO_SDK_VERSION_STRING STREQUAL "2.2.0")
+        message(FATAL_ERROR "SPI test requires pico2_w and SDK 2.2.0")
+    endif()
+    target_sources(ds5-bridge PRIVATE src/radio_read.cpp)
+    target_include_directories(ds5-bridge PRIVATE "${PICO_SDK_PATH}/src/rp2_common/pico_cyw43_driver/cybt_shared_bus")
+    target_link_options(ds5-bridge PRIVATE
+        "LINKER:--wrap=cyw43_btbus_read"
+        "LINKER:--wrap=cyw43_bluetooth_hci_process")
+endif()
 
 if (ENABLE_BATT_LED)
         target_sources(ds5-bridge PRIVATE src/battery_led.cpp)
@@ -352,14 +368,22 @@ if(WAKE_DEBUG)
     )
 endif()
 
-set(VERSION "61" CACHE STRING "Program version string")
+set(VERSION "62" CACHE STRING "Program version string")
 if(VERSION STREQUAL "dev")
-    set(VERSION "61" CACHE STRING "Program version string" FORCE)
+    set(VERSION "62" CACHE STRING "Program version string" FORCE)
 endif()
 set_target_properties(ds5-bridge PROPERTIES OUTPUT_NAME "ds5-studio-light_v${VERSION}")
 
 pico_set_program_name(ds5-bridge "ds5-bridge")
 pico_set_program_version(ds5-bridge "${VERSION}")
+add_custom_target(ds5_build_identity
+    COMMAND "${CMAKE_COMMAND}" "-Dsource=${CMAKE_CURRENT_SOURCE_DIR}" "-Dspi=${DS5_SPI_AB}"
+            "-Doutput=${CMAKE_CURRENT_BINARY_DIR}/ds5_build_id.h"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_identity.cmake"
+    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/ds5_build_id.h"
+    VERBATIM)
+add_dependencies(ds5-bridge ds5_build_identity)
+target_include_directories(ds5-bridge PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 # Modify the below lines to enable/disable output over UART/USB
 pico_enable_stdio_uart(ds5-bridge 1)

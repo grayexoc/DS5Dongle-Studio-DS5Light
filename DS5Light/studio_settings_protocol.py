@@ -556,6 +556,8 @@ class SettingsClient(StudioClient):
                         header=bytes([0x80|len(group),guard[2]])+revision.to_bytes(4,'little')
                     payload=header+b''.join(bytes([f[0],len(data)])+data for f,data in group)
                     r=self.command(11,payload)
+                    if guard and r[2]==3:
+                        raise PartialApplyError(_ui_tr('외부에서 설정이 변경되었습니다. 다시 읽어 주세요.'))
                     if r[2]!=0 or r[3]!=len(group):raise PartialApplyError(_ui_tr('일부 설정만 적용되었을 수 있습니다. 다시 읽어 확인하세요.'))
                 else:
                     for f,data in group:

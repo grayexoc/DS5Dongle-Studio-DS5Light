@@ -32,6 +32,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    version='C:/Users/graye/Documents/Codex/2026-11-20/ds5light-github-codex-1-github-codex/work/release-v1.2.8/DS5Light/.build-temp/app-version.txt',
     icon=['assets/dslight.ico'],
     manifest='DS5Light.manifest',
 )

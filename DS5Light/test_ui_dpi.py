@@ -45,6 +45,17 @@ class Observer:
 
 
 class DpiTests(unittest.TestCase):
+    def test_supported_scale_and_work_area_matrix(self):
+        for w,h in ((1366,768),(1920,1080)):
+            for scale in (1,1.25,1.5,1.75,2):
+                with self.subTest(w=w,h=h,scale=scale),patch('ui_dpi.work_area',return_value=(0,0,w,h)):
+                    win=FakeWindow()
+                    win._ui_scale=scale
+                    fit_window(win,860,1000,logical=True,min_width=px(win,860),min_height=px(win,860))
+                    width,height=map(int,win.geometry_value.split('x'))
+                    self.assertTrue(0<win.minimum[0]<=width<=w-px(win,24))
+                    self.assertTrue(0<win.minimum[1]<=height<=h-px(win,48))
+
     def test_logical_sizes_are_converted_once(self):
         window=FakeWindow()
         self.assertEqual(px(window,20),30)

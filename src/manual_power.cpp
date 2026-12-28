@@ -31,6 +31,22 @@ constexpr uint kWakeButton = 17; // OLED KEY1: active low
 constexpr uint32_t kResumeMagic = 0x4d505752;
 constexpr uint32_t kRecoveryMagic = 0x4c524331;
 bool recovery_used = false;
+bool armed = false, losing = false, planned = false;
+uint32_t loss_started = 0, planned_at = 0;
+unsigned recovery_seconds = 0;
+
+enum class LinkAction { Normal, Healthy, Wait, Restart, Sleep };
+LinkAction link_action(bool valid, bool paused, bool expected, bool armed, bool used,
+                       bool busy, uint32_t lost_ms, uint32_t search_ms, bool automatic) {
+    if (valid) return LinkAction::Healthy;
+    if (!automatic || expected) return LinkAction::Normal;
+    if (paused || busy) return LinkAction::Wait;
+    if (used && search_ms >= 30000) return LinkAction::Sleep;
+    if (used) return LinkAction::Wait;
+    if (!armed) return LinkAction::Normal;
+    if (lost_ms >= 3000) return LinkAction::Restart;
+    return LinkAction::Wait;
+}
 bool tracking_ready = false;
 uint32_t ready_since = 0;
 constexpr uint32_t kSearchWindowMs = 30000;
@@ -135,6 +151,7 @@ void remember_active_slot() {
 void recover_link(uint32_t now) {
     if (recovery_used || config_activation_save_pending()) return;
     if (!audio_prepare_sleep()) {
+        loss_started = now;
         state_started_ms = now;
         return;
     }
@@ -261,6 +278,15 @@ void manual_power_restore_profile() {
     }
 }
 
+void manual_power_expect_disconnect() {
+    planned = true;
+    planned_at = to_ms_since_boot(get_absolute_time());
+    armed = losing = false;
+    recovery_seconds = 0;
+}
+
+unsigned manual_power_recovery_seconds() { return recovery_seconds; }
+
 void manual_power_init() {
     search_started_ms = to_ms_since_boot(get_absolute_time());
     awake_until_ms = search_started_ms + kSearchWindowMs;
@@ -346,9 +372,30 @@ void manual_power_task() {
         return;
     }
     const bool stale = bt_input_stale();
-    const bool ready = bt_is_ready() && !stale;
-    if (ready) {
-        if (recovery_used && !tud_suspended() && !wake_host_is_suspended()) {
+    const bool ready = bt_is_ready() && !stale && bt_input_seen();
+    const bool suspended = tud_suspended() || wake_host_is_suspended();
+    const bool paused = suspended || usb_reconnect_pending();
+    if (planned && now - planned_at >= 5000) planned = false;
+    if (suspended) armed = false;
+    if (ready || paused || planned) {
+        losing = false;
+        search_started_ms = now;
+    } else if (!losing) {
+        losing = true;
+        loss_started = now;
+    }
+    recovery_seconds = 0;
+    const bool automatic = device_auto_dormant();
+    const bool saving = !ready && config_activation_save_pending();
+    if (!ready && !recovery_used && bt_radio_unresponsive(now, paused || planned || saving)) {
+        recover_link(now);
+        return;
+    }
+    const auto action = link_action(ready, paused, planned, armed, recovery_used,
+        saving, now - loss_started, now - search_started_ms, automatic);
+    if (action == LinkAction::Healthy) {
+        armed = !planned && !suspended;
+        if (recovery_used && !paused) {
             if (!tracking_ready) {
                 tracking_ready = true;
                 ready_since = now;
@@ -363,6 +410,21 @@ void manual_power_task() {
         return;
     }
     tracking_ready = false;
+    if (action == LinkAction::Restart) {
+        recover_link(now);
+        return;
+    }
+    if (action == LinkAction::Sleep) {
+        enter_dormant();
+        if (request_state == ManualPowerState::Failed) search_started_ms = now;
+        return;
+    }
+    if (action == LinkAction::Wait) {
+        if (paused) state_started_ms = now;
+        if (losing && armed && !recovery_used && now - loss_started < 3000)
+            recovery_seconds = 3 - (now - loss_started) / 1000;
+        return;
+    }
     if (connected) {
         if (tud_suspended() || wake_host_is_suspended()) {
             state_started_ms = now;
@@ -381,7 +443,7 @@ void manual_power_task() {
             setup_retry_ms = now;
             ++setup_retries;
         }
-        if (elapsed >= 18000 && !recovery_used) {
+        if (!planned && elapsed >= 18000 && !recovery_used) {
             recover_link(now);
         } else if (device_auto_dormant() && elapsed >= 13000 && recovery_used) {
             enter_dormant();

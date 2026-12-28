@@ -455,23 +455,34 @@ void draw_audio_haptics_graph(uint32_t now) {
     }
 }
 
+void draw_connecting(unsigned phase, unsigned countdown) {
+    memset(framebuffer, 0, sizeof(framebuffer));
+    constexpr int y = (kHeight - kFontH) / 2;
+    if (countdown) {
+        char line[24];
+        snprintf(line, sizeof(line), "RECOVERY %us", countdown);
+        draw_centered(y, line);
+        return;
+    }
+    // Reserve all three dots so the word stays still.
+    constexpr const char *frames[] = {"Connecting.", "Connecting..", "Connecting...", "Connecting.."};
+    constexpr int width = (sizeof("Connecting...") - 1) * 6 - 1;
+    draw_text((kWidth - width) / 2, y, frames[phase % 4]);
+}
+
 void draw_status() {
     memset(framebuffer, 0, sizeof(framebuffer));
 
-    const bool connected = bt_is_ready() && !bt_input_stale();
     static int8_t rssi = 0;
     static uint32_t last_rssi_request_ms = 0;
     static bool rssi_requested = false;
     const uint32_t now = to_ms_since_boot(get_absolute_time());
-    if (connected && (status_refresh_requested || !rssi_requested || now - last_rssi_request_ms >= 1000)) {
+    if (status_refresh_requested || !rssi_requested || now - last_rssi_request_ms >= 1000) {
         bt_get_signal_strength(&rssi);
         last_rssi_request_ms = now;
         rssi_requested = true;
-    } else if (!connected) {
-        rssi = 0;
-        rssi_requested = false;
     }
-    const bool rssi_valid = connected && bt_signal_valid();
+    const bool rssi_valid = bt_signal_valid();
 
     static uint32_t last_profile_read_ms = 0;
     static bool profile_read = false;
@@ -524,13 +535,8 @@ void draw_status() {
         else draw_nyan(now);
     }
 
-    if (connected) {
-        int percent = (interrupt_in_data[52] & 0x0F) * 10;
-        if (percent > 100) percent = 100;
-        draw_battery(percent);
-    } else {
-        draw_battery(0);
-    }
+    const int percent = (interrupt_in_data[52] & 0x0F) * 10;
+    draw_battery(percent > 100 ? 100 : percent);
 }
 
 void flush_frame() {
@@ -616,22 +622,19 @@ void oled_status_prepare_sleep() {
 void oled_status_loop() {
     const uint32_t now = to_ms_since_boot(get_absolute_time());
     poll_buttons(now);
-    if (!bt_is_connected()) {
-        if (panel_enabled) {
-            send_command(0xAE);
-            panel_enabled = false;
-            panel_wake_pending = false;
-            panel_in_sync = false;
-            frame_transfer_pending = false;
-            transfer_row = 0;
-            reset_graph_state();
-        }
+    static bool searching = false;
+    static uint32_t last_dot_ms = 0;
+    static unsigned phase = 0;
+    static unsigned last_countdown = 0;
+    if (wake_host_is_suspended() && !bt_is_connected()) {
+        if (panel_enabled) oled_status_prepare_sleep();
         return;
     }
     if (!panel_enabled) {
         reset_graph_state();
         title_offset = 0;
         title_step_ms = now;
+        searching = false;
         status_refresh_requested = true;
         panel_enabled = true;
         panel_wake_pending = true;
@@ -645,7 +648,28 @@ void oled_status_loop() {
     }
     if (now - last_frame_ms < 125) return;
     last_frame_ms = now;
-    draw_status();
+    const unsigned countdown = manual_power_recovery_seconds();
+    if (countdown || !bt_is_ready() || !bt_input_seen() || bt_input_stale()) {
+        if (searching && countdown == last_countdown) {
+            if (countdown || now - last_dot_ms < 375) return;
+            phase = (phase + 1) % 4;
+        } else {
+            phase = 0;
+        }
+        searching = true;
+        last_dot_ms = now;
+        last_countdown = countdown;
+        draw_connecting(phase, countdown);
+    } else {
+        if (searching) {
+            searching = false;
+            status_refresh_requested = true;
+            title_offset = 0;
+            title_step_ms = now;
+            reset_graph_state();
+        }
+        draw_status();
+    }
     transfer_row = 0;
     frame_transfer_pending = true;
     flush_frame();

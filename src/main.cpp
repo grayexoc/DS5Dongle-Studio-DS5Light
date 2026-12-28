@@ -1220,7 +1220,10 @@ void __not_in_flash_func(on_bt_data)(CHANNEL_TYPE channel, uint8_t *data, uint16
         const bool docked = (data[56] & kDockDetect) && device_disconnect_on_dock() &&
                             bt_is_ready() && !bt_dock_disconnect_held();
         if (dock_detection.update(docked, docked ? to_ms_since_boot(get_absolute_time()) : 0))
+        {
             dock_detection.requested = bt_disconnect();
+            if (dock_detection.requested) manual_power_expect_disconnect();
+        }
         set_headset(data[56] & 1);
 
         // Wake-on-PS must observe every BT input report regardless of polling
@@ -1448,7 +1451,6 @@ int main() {
     };
     tusb_init(BOARD_TUD_RHPORT, &dev_init);
 #if !ENABLE_SERIAL
-    sleep_ms(150);
     usb_detach();
 #endif
     board_init_after_tusb();

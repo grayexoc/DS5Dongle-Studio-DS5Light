@@ -33,12 +33,13 @@ from pathlib import Path
 
 from dataclasses import asdict, replace
 
-from audio import Engine, InstanceLock, devices
+from audio import Engine, InstanceLock, AlreadyRunning, devices
 
 from core import (Controls, HAPTIC_GAIN_MAX, MIX_FILTER_RECOMMENDED,
                   REPLACE_FILTER_RECOMMENDED, load_signal_filters)
 from channel_policy import candidates as capture_candidates
-from app_version import APP_VERSION
+from app_version import APP_VERSION, BUILD_ID
+import product_status
 
 from process_audio import ProcessSampler
 
@@ -554,7 +555,7 @@ class App:
 
         self.mute_shortcut=MuteShortcut(); self._shortcut_dialog=None
 
-        root.title(f'DS5Light v{APP_VERSION} - Studio'); root.configure(bg=BG,borderwidth=0,highlightthickness=0)
+        root.title(f'DS5Light v{APP_VERSION} - Studio' + (f'  [{BUILD_ID}]' if BUILD_ID!='source' else '')); root.configure(bg=BG,borderwidth=0,highlightthickness=0)
 
         root.iconbitmap(default=str(Path(__file__).resolve().parent/'assets'/'dslight.ico'))
 
@@ -717,6 +718,13 @@ class App:
         if '--preferences-test-path' in sys.argv:
 
             preference_path=Path(sys.argv[sys.argv.index('--preferences-test-path')+1])
+        elif getattr(sys,'frozen',False):
+            from portable_settings import choose_path
+            user_root=Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'DS5Light'
+            preference_path=choose_path(preference_path,user_root,lambda:messagebox.askyesno(
+                ui_text('설정 저장 위치','Settings location'),
+                ui_text('앱 폴더에 설정을 저장할 수 없습니다. 이 설치본의 설정을 LocalAppData에 저장할까요?',
+                        'The app folder is read-only. Save settings for this copy in LocalAppData?'),parent=root))
 
         self.preference_store=PreferenceStore(preference_path)
 
@@ -997,6 +1005,9 @@ class App:
         self.filter_help_icon(gain_heading,volume_hint+'\n\n'+gain_help).pack(side='left',padx=(5,0))
         self.gain_value=ttk.Label(gain_heading,text='1x',foreground=ACCENT)
         self.gain_value.pack(side='right')
+        self.gain_limit=ttk.Label(gain_heading,text='',style='Muted.TLabel')
+        self.gain_limit.pack(side='right',padx=(0,4))
+        HoverHint(self.gain_value,lambda:volume_hint+'\n'+gain_help)
         self.gain_slider=HapticSlider(self.gain_frame,self.gain,lambda: self.edit_filter_controls(slider=True),
                                      minimum=100,maximum=round(HAPTIC_GAIN_MAX*100),step=100,
                                      reference=100,background=CARD,width=200)
@@ -1204,6 +1215,7 @@ class App:
 
         self.connection_summary=tk.Label(footer_meta,bg=CARD,fg=MUTED,width=1,anchor='w',font=(_ui_tr('맑은 고딕'),10)); self.connection_summary.pack(side='left',fill='x',expand=True)
 
+        HoverHint(self.connection_summary,lambda:product_status.status_text(product_status.connection(self))+' · '+self.connection_summary.cget('text'))
         buttons=ttk.Frame(footer); buttons.grid(row=0,column=1,rowspan=2,sticky='e')
 
         buttons.columnconfigure(0,weight=1,uniform='transport');buttons.columnconfigure(1,weight=1,uniform='transport')
@@ -1466,11 +1478,11 @@ class App:
                 return
 
         self.selected_tab=index
-        if self.engine: self.engine.diagnostics_enabled=(index==1)
 
         self.tabs.select(index)
 
         (self.game_page,self.device_page,self.studio_page)[index].tkraise()
+        if self.engine: self.engine.diagnostics_enabled=self._diagnostics_visible()
 
         if index==2:self.studio_settings.open()
         elif (index==0 and hasattr(self,'studio') and self.studio.catalog_invalid
@@ -1589,7 +1601,11 @@ class App:
         foreground = FG if self.filter_on.get() else DISABLED
         self.value_label.configure(text=f'{self.strength.get():.0f}%', foreground=foreground)
         self.impact_label.configure(text=f'{self.impact.get():.0f}%', foreground=foreground)
-        self.gain_value.configure(text=f'{self.gain.get()/100:g}x' if self.gain_slider.enabled else '1x')
+        applied=product_status.output(self.engine)
+        gain=(self.gain.get()/100 if self.gain_slider.enabled else 1) if not applied else applied[0]
+        limited=(applied and applied[1]) or (not applied and not self.gain_slider.enabled and self.gain.get()>100)
+        self.gain_limit.configure(text=ui_text('보호','Limited') if limited else '')
+        self.gain_value.configure(text=f'{gain:g}x')
 
     def _engine_display_state(self):
         engine = self.engine
@@ -1623,6 +1639,9 @@ class App:
         target=self.active_process_name if process_scope else getattr(self.engine,'capture_endpoint_name',None)
         state=(ch,active,self._stopping,filtering,native,self.scope.get(),self.channel.get(),self.source.get(),self.destination.get(),opened,output,target,self._process_refresh_running,self.studio.busy,self.studio.operation,self.studio_settings.busy,self._close_requested,power_blocked(self))
 
+        connection=product_status.connection(self)
+        applied=product_status.output(self.engine)
+        state+=(connection,applied)
         if state==self.last_render: return
 
         self.last_render=state
@@ -1632,7 +1651,10 @@ class App:
 
         self.channel_choice.configure(values=choices,state='disabled' if active else 'readonly')
 
-        self.filter_badge.configure(text=_ui_tr('켜짐') if filtering else _ui_tr('꺼짐'),foreground=ACCENT if filtering else MUTED)
+        badge=_ui_tr('켜짐') if filtering else _ui_tr('꺼짐')
+        if applied and applied[2]:badge=ui_text('적용 중','Active')
+        elif active and filtering and not applied:badge=ui_text('준비 중','Starting')
+        self.filter_badge.configure(text=badge,foreground=ACCENT if filtering else MUTED)
 
         for slider in self.filter_widgets: slider.set_enabled(filtering)
 
@@ -1664,7 +1686,7 @@ class App:
             input_name=target if process_scope else target.removesuffix(' [Loopback]')
             summary=(input_name,output_name)
         else:
-            summary=(target,_ui_tr('대기'),output_name)
+            summary=(product_status.status_text(connection),target,output_name)
         self.connection_summary.configure(text=' · '.join(summary))
 
         if self.connection and self.connection.winfo_exists(): self.render_connection()
@@ -2916,6 +2938,17 @@ class App:
             self.studio.wake_discovery()
             self.profile_watch.wake_discovery()
         self._watch_external_profile()
+        current=product_status.connection(self)
+        if current!=getattr(self,'_last_link_state',None):
+            event=dict(previous=getattr(self,'_last_link_state',None),current=current,
+                       observed_utc=product_status.timestamp())
+            self.last_link_event=event
+            if current in ('pico','retry','pad') and event['previous'] in ('ready','unknown','audio'):
+                self.last_link_loss=event
+            elif current=='ready' and getattr(self,'last_link_loss',None):
+                self.last_link_recovery=event
+            self._last_link_state=current
+            self.render()
         waiting=(not self.studio.binding.snapshot().hid_path
                  or self.profile_watch.next_check==float('inf'))
         self.root.after(1000 if waiting else 200,self._profile_tick)
@@ -3258,6 +3291,17 @@ def make_close_handler(app,lock):
         nonlocal deadline,retry,prompting
         if app._closing or retry is not None or prompting:return
         if deadline is None:
+            editor=app.studio_settings
+            doc=getattr(editor,'doc',None)
+            if doc is not None and (doc.dirty or doc.macros_pending_flash or getattr(editor,'invalid',None)
+                                    or getattr(editor,'failed_draft',None)):
+                prompting=True
+                try:
+                    if not messagebox.askyesno(ui_text('미저장 편집 내용','Unsaved edits'),
+                        ui_text('저장하지 않은 Studio 편집 내용이 있습니다. 변경 내용을 버리고 종료할까요?',
+                                'There are unsaved Studio edits. Discard them and exit?'),parent=root):
+                        return
+                finally:prompting=False
             app._close_requested=True
             app.studio._cancel.set()
             deadline=time.monotonic()+8
@@ -3307,6 +3351,33 @@ def make_close_handler(app,lock):
     return close
 
 
+def mark_main_window(root):
+    if sys.platform!='win32':return
+    import ctypes as c
+    user=c.windll.user32
+    user.GetAncestor.restype=c.c_void_p
+    hwnd=user.GetAncestor(c.c_void_p(root.winfo_id()),2)
+    if hwnd:user.SetPropW(c.c_void_p(hwnd),'DS5Light.MainWindow.v1',1)
+
+
+def activate_main_window():
+    if sys.platform!='win32':return False
+    import ctypes as c
+    user=c.windll.user32
+    found=[]
+    @c.WINFUNCTYPE(c.c_int,c.c_void_p,c.c_ssize_t)
+    def visit(handle,_):
+        hwnd=c.c_void_p(handle)
+        if user.GetPropW(hwnd,'DS5Light.MainWindow.v1')!=1:return 1
+        if not user.IsHungAppWindow(hwnd):
+            if user.IsIconic(hwnd) or not user.IsWindowVisible(hwnd):user.ShowWindowAsync(hwnd,9)
+            user.GetLastActivePopup.restype=c.c_void_p
+            found.append(bool(user.SetForegroundWindow(c.c_void_p(user.GetLastActivePopup(hwnd) or handle))))
+        return 0
+    user.EnumWindows(visit,0)
+    return any(found)
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == '--studio-exclusive-replay':
         from studio_replay import packaged_exclusive_main
@@ -3324,7 +3395,15 @@ def main():
         lock=InstanceLock('Local\\DS5LightSmoke-'+str(os.getpid())) if isolated_smoke else InstanceLock()
 
         app=App(root)
+        if not isolated_smoke:mark_main_window(root)
 
+    except AlreadyRunning:
+        root.withdraw()
+        if not activate_main_window():
+            messagebox.showinfo('DS5Light',ui_text('DS5Light가 이미 실행 중입니다. 작업 표시줄을 확인하세요.',
+                'DS5Light is already running. Check the taskbar.'),parent=root)
+        root.destroy()
+        return
     except Exception as exc:
 
         if '--smoke-test' in sys.argv:

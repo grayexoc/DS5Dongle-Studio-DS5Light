@@ -3,6 +3,7 @@
 //
 
 #include "cmd.h"
+#include "ds5_build_id.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -764,6 +765,9 @@ void pico_cmd_set(uint8_t cmd_id, uint8_t const *buffer, uint16_t bufsize) {
             buf[1] = 0x05;
             const auto len = std::min(strlen(PICO_PROGRAM_VERSION_STRING), sizeof(buf) - 2);
             memcpy(buf + 2, PICO_PROGRAM_VERSION_STRING, len);
+            constexpr char build[] = "ID1" DS5_BUILD_ID;
+            static_assert(sizeof(build) <= 31);
+            if (len < 30) memcpy(buf + 32, build, sizeof(build));
             pico_portal_reply.assign(buf, buf + sizeof(buf));
             break;
         }

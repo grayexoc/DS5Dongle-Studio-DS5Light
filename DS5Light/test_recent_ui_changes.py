@@ -30,7 +30,7 @@ class ScopeTests(unittest.TestCase):
                 written=next(value for kind,value in client.calls if kind=='fields')
                 self.assertFalse(set(written)-AUDIO_HAPTIC_FIELDS)
     def test_extra_json_device_values_and_macro_records_are_not_imported(self):
-        data=json.loads((Path('Studio Presert')/'Audio_Haptic_01.json').read_text(encoding='utf-8'))
+        data=json.loads((Path('Studio Presets')/'Audio_Haptic_01.json').read_text(encoding='utf-8'))
         data['fields'].update(audio_buffer_length=128,gyro_mode=1,macro_disable=0)
         data['settings']=dict(data['fields']);data['macros']={'0':[255]*35}
         with patch.object(Path,'read_text',return_value=json.dumps(data)):

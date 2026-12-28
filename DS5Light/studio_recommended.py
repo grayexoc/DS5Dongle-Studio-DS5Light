@@ -63,7 +63,9 @@ COMMON_HELP+=ui_text('\n극저음 차단은 지원되는 펌웨어에 적용합�
 def load_preset(filename):
     if filename not in {p[0] for p in PRESETS}:raise ValueError(_ui_tr('알 수 없는 추천 프리셋입니다.'))
     root=Path(sys.executable).resolve().parent if getattr(sys,'frozen',False) else Path(__file__).resolve().parent
-    data=json.loads((root/'Studio Presert'/filename).read_text(encoding='utf-8-sig'))
+    path=root/'Studio Presets'/filename
+    if not path.is_file():path=root/'Studio Presert'/filename
+    data=json.loads(path.read_text(encoding='utf-8-sig'))
     if data.get('cfgVersion') not in SUPPORTED_CONFIGS:raise ValueError(_ui_tr('추천 프리셋의 설정 버전이 맞지 않습니다.'))
     fields=data.get('fields')
     if not isinstance(fields,dict) or fields!=data.get('settings'):raise ValueError(_ui_tr('추천 프리셋의 중복 설정값이 일치하지 않습니다.'))

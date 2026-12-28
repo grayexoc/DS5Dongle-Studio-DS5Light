@@ -7,6 +7,10 @@ from device_binding import resolve_hid
 
 def snapshot_error_text(error):
     detail = str(error)
+    if isinstance(error,PermissionError) or getattr(error,'winerror',None) in (5,32):
+        from localization import LANGUAGE
+        return ('Check device access and close other Pico management apps. Retry.' if LANGUAGE=='en'
+                else '장치 접근 권한을 확인하고 다른 Pico 관리 앱을 닫은 뒤 다시 시도하세요.')
     stage = getattr(error, 'studio_snapshot_stage', None)
     if stage is None:
         return detail
@@ -29,6 +33,9 @@ def identity_fields(client):
         text=raw[3:].split(b'\0',1)[0].decode('ascii').strip()
         if re.fullmatch(r'v?\d+(?:\.\d+){0,2}[A-Za-z0-9 ._+()/-]*',text):
             version=text if text.startswith('v') else 'v'+text
+            from app_version import firmware_build
+            build=firmware_build(raw)
+            if build:version+=' ('+build+')'
     except (AttributeError,OSError,TimeoutError,UnicodeError):
         pass
     return version,values.get('config_version')

@@ -46,6 +46,7 @@ class DeviceDiagnosticsDialog:
         self.job = None
         self.close_job = None
         self.test_results = []
+        self.measurements = []
         self.last_test = None
         self.input_monitor=None
         self.input_job=None
@@ -230,9 +231,9 @@ class DeviceDiagnosticsDialog:
         self.window.update_idletasks()
         # Reserve the footer and result before allowing the illustration to expand.
         minimum_height=max(760,self.window.winfo_reqheight())
-        minimum_height=min(minimum_height,max(600,self.window.winfo_screenheight()-80))
-        self.window.minsize(920,minimum_height)
-        self.window.geometry(f'980x{max(790,minimum_height)}{app.root.winfo_x():+d}{app.root.winfo_y():+d}')
+        from ui_dpi import fit_window
+        fit_window(self.window,980,max(790,minimum_height),min_width=920,min_height=minimum_height,
+                   position=(app.root.winfo_rootx(),app.root.winfo_rooty()),reference=app.root)
         self.window.grab_set()
 
     @staticmethod
@@ -803,6 +804,10 @@ class DeviceDiagnosticsDialog:
             failure = value.get('page_errors', {}).get('speaker_delta')
             if failure:
                 error = ROUTE_CHANGED if failure == ROUTE_CHANGED else '상태 조회 실패'
+        from product_status import timestamp
+        measured=timestamp()
+        self.measurements=getattr(self,'measurements',[])[-63:]+[
+            dict(operation=kind,observed_utc=measured,failed=bool(error))]
         self.axes_start=None
         self.busy = False
         for button in self.buttons:button.configure(state='normal')
@@ -819,7 +824,7 @@ class DeviceDiagnosticsDialog:
             self.last_test=None
             self.status.set(tr(error))
             if kind in ('snapshot', 'speaker_meter'):self.show(dict(diagnostic_error=error))
-            self.test_results.append(dict(operation=kind,completed=False,error=error))
+            self.test_results.append(dict(operation=kind,completed=False,error=error,measured_utc=measured))
             self.test_results=self.test_results[-64:]
         elif kind == 'intensity_write':
             self.optimizer_result = None
@@ -1069,6 +1074,21 @@ class DeviceDiagnosticsDialog:
                     key = ('studio_intensity_candidate' if candidate['proposed'] != candidate['observed']
                            else 'studio_pc_gain_only_estimate')
                     report['optimizer_preview'][key] = candidate
+            from app_version import APP_VERSION,BUILD_ID
+            from product_status import redact,timestamp,output,connection
+            report['measurements']=self.measurements
+            report['app']=dict(version=APP_VERSION,build=BUILD_ID,exported_utc=timestamp())
+            editor=getattr(self.app,'studio_settings',None)
+            report['last_save']=getattr(editor,'last_save_event',None)
+            report['last_link_event']=getattr(self.app,'last_link_event',None)
+            report['last_link_loss']=getattr(self.app,'last_link_loss',None)
+            report['last_link_recovery']=getattr(self.app,'last_link_recovery',None)
+            report['connection']=connection(self.app)
+            active=output(engine)
+            if active:
+                report['active_output']=dict(route='rear_exclusive' if engine.studio_live else 'shared',
+                    gain=active[0],limited=active[1],filter_enabled=active[2])
+            report=redact(report)
             Path(path).write_text(json.dumps(report, ensure_ascii=False, indent=2, default=self.json_value),
                                   encoding='utf-8')
             self.preview_visible = False

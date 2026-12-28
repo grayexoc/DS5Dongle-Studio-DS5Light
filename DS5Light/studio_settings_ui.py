@@ -793,9 +793,43 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
                 self.read(confirm=False)
             if self.app.engine and target!=self.path:self.app.stop(on_complete=choose)
             else:choose()
+    def _draft_owner(self):
+        row=next((r for r in self.device_rows if r['path']==self.path),{})
+        serial=row.get('serial_number')
+        profile=self.profile_stamp or {}
+        if not serial or sum(r.get('serial_number')==serial for r in self.device_rows)!=1:return None
+        return serial,profile.get('index'),profile.get('name')
+
+    def _recover_draft(self):
+        draft=getattr(self,'failed_draft',None)
+        if not draft or not self.write_ready:return
+        owner,base,changes=draft
+        if not owner or owner!=self._draft_owner():
+            self.progress.configure(text=ui_text('장치 또는 프로필이 달라 편집값을 복구하지 않았습니다.',
+                'Device or profile changed. Edits were not restored.'),kind='warning')
+            return
+        from studio_document import reconcile_draft
+        restored,applied,conflicts=reconcile_draft(base,changes,self.doc.baseline)
+        if restored:
+            try:validate_changes(self.doc.baseline,restored)
+            except ValueError:
+                conflicts.update(restored)
+                restored={}
+        if restored and messagebox.askyesno(ui_text('편집 내용 복구','Recover edits'),
+                ui_text('미적용 설정 {0}개를 편집 화면에 복구할까요? Pico에는 쓰지 않습니다.',
+                        'Restore {0} unapplied edits in the editor? This will not write to Pico.').format(len(restored)),
+                parent=self.parent):
+            self.doc.values.update(restored)
+        self.failed_draft=None
+        summary=ui_text('적용 확인 {0}개 · 편집 복구 {1}개 · 충돌 {2}개',
+                        'Applied {0} · Restored {1} · Conflicts {2}').format(len(applied),len(self.doc.user_changes),len(conflicts))
+        if conflicts:
+            summary+=' · '+', '.join(sorted(conflicts))
+        self.progress.configure(text=summary,kind='warning' if conflicts else 'info')
+
     def read(self,confirm=True):
         if self.busy:return
-        if confirm and self.doc.dirty and not messagebox.askyesno(_ui_tr('설정 새로 고침'),_ui_tr('미적용 변경을 취소하고 장치에서 다시 읽을까요?'),parent=self.parent):return
+        if confirm and self.doc.dirty and (not getattr(self,'failed_draft',None) or self.doc.macro_changes) and not messagebox.askyesno(_ui_tr('설정 새로 고침'),_ui_tr('미적용 변경을 취소하고 장치에서 다시 읽을까요?'),parent=self.parent):return
         from studio_snapshot import snapshot
         preferred=self.path or self.app.studio.profile_path
         binding=self.app.studio.binding
@@ -941,6 +975,7 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
                 usb_mode_binding.bind_hid(reconnect_row)
         reconnect=needs_reconnect(baseline,dict(baseline,**changes),self.doc.macro_baseline)
         stages=[]
+        self._save_stages=stages
         def op(client):
             from studio_settings_protocol import require_catalog
             if persist:client.require_write_tags()
@@ -1112,13 +1147,22 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
             else:self.progress.configure(text=result,kind='progress')
             self.poll_id=self.parent.after(60,self.poll);return
         self.busy=False;self.reconnect_wait=False
+        if kind in ('apply','shared_save','slot_delete','restore','recommended'):
+            from product_status import timestamp
+            self.last_save_event=dict(operation=kind,completed_utc=timestamp(),
+                stages=list(getattr(self,'_save_stages',())) if kind=='apply' else [],
+                outcome='unconfirmed' if error or isinstance(result,dict) and
+                (result.get('save_uncertain') or result.get('reload_error') or result.get('notice')) else 'acknowledged')
         if kind in ('slot_save','slot_delete','restore','recommended') or error and kind=='apply':
             self.app.studio.forget_slot_history(self.path)
         if kind in READ_JOBS:
             edge_row_present='disable_usb_sn' in self.field_views
             self.read_view_unlock();self._read_view_kind=None
         if error:
-            if kind=='apply':self.doc.save_requested=False
+            if kind=='apply':
+                self.doc.save_requested=False
+                if self.doc.user_changes and self._draft_owner():
+                    self.failed_draft=(self._draft_owner(),dict(self.doc.baseline),dict(self.doc.user_changes))
             if kind in ('read','entry_read'):
                 self.entry_failed=True;self.close_entry_queries()
             self.progress.configure(text=_ui_tr('작업 실패 · ')+error,kind='error')
@@ -1194,7 +1238,9 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
                 serial=next((d.get('serial_number') for d in self.device_rows if d['path']==self.path),None)
                 if serial:self.app.studio.device_serials[self.path]=serial
                 self.identity.set('Studio · '+str(result['version'])+' · '+((profile or {}).get('name') or _ui_tr('현재 설정')));self.progress.configure(text=_ui_tr('설정 {0}개 읽음').format(f"{len(result['values'])}")+(_ui_tr(' · {0}개 미지원/미확인').format(f"{len(result['unsupported'])}") if result['unsupported'] else ''),kind='loaded')
+                self._recover_draft()
         elif kind=='apply':
+            self.failed_draft=None
             if result.get('edge_serial_reconnect'):
                 self.resume=False
                 if result.get('reloaded'):

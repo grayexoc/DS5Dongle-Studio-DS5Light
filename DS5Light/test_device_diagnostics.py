@@ -1105,8 +1105,25 @@ class DialogTests(unittest.TestCase):
         self.assertLessEqual(self.dialog._controller_image.height(),293)
         self.assertGreater(self.dialog._controller_image.height(),270)
 
+    def test_small_monitor_limits_window(self):
+        from device_diagnostics_ui import DeviceDiagnosticsDialog
+        with patch('ui_dpi.work_area',return_value=(-1366,0,0,728)),patch.object(tk.Toplevel,'grab_set'):
+            dialog=DeviceDiagnosticsDialog(self.app)
+        try:
+            self.root.deiconify()
+            self.root.update()
+            self.assertLessEqual(dialog.window.winfo_height(),728)
+            self.assertLessEqual(dialog.window.minsize()[1],728)
+            bottom=dialog.window.winfo_rooty()+dialog.window.winfo_height()
+            for widget in (dialog.result_label,dialog.stop_button,*dialog.confirm_buttons):
+                self.assertTrue(widget.winfo_ismapped())
+                self.assertLessEqual(widget.winfo_rooty()+widget.winfo_height(),bottom)
+        finally:
+            dialog.window.destroy()
+
     def test_minimum_window_keeps_result_and_footer_visible(self):
         self.root.deiconify()
+        self.root.update()
         self.dialog.window.transient('')
         self.dialog.window.deiconify()
         width,height=self.dialog.window.minsize()

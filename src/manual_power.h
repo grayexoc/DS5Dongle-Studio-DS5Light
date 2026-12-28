@@ -16,5 +16,7 @@ void manual_power_sleep_reply_read();
 ManualPowerState manual_power_state();
 ManualPowerError manual_power_error();
 void manual_power_task();
+void manual_power_expect_disconnect();
+unsigned manual_power_recovery_seconds();
 void manual_power_note_activity(uint32_t grace_ms = 30000);
 [[noreturn]] void manual_power_reboot();

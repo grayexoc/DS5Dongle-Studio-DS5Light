@@ -124,6 +124,9 @@ def bridge_conflict():
 
 
 
+class AlreadyRunning(RuntimeError):pass
+
+
 class InstanceLock:
 
     def __init__(self,name='Local\\DS5LightPreprocessor-v1'):
@@ -136,11 +139,10 @@ class InstanceLock:
 
         self.handle=self.kernel.CreateMutexW(None,False,name)
 
-        if not self.handle or ctypes.get_last_error()==183:
-
-            if self.handle: self.close()
-
-            raise RuntimeError(_ui_tr('전처리기가 이미 실행 중입니다.'))
+        if not self.handle:raise ctypes.WinError(ctypes.get_last_error())
+        if ctypes.get_last_error()==183:
+            self.close()
+            raise AlreadyRunning('DS5Light')
 
     def close(self):
 

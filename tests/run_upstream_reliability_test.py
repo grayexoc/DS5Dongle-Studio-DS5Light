@@ -73,8 +73,10 @@ int connection_type=GAP_CONNECTION_ACL, disconnect_status=ERROR_CODE_SUCCESS;
 int gap_get_connection_type(uint16_t){return connection_type;}
 int gap_disconnect(uint16_t handle){assert(handle==acl_handle);++disconnects;return disconnect_status;}
 void manual_power_note_activity() {++graces;}
+void manual_power_expect_disconnect() {}
 void gap_inquiry_start(int n) {assert(n==30);++searches;}
-void hci_send_cmd(int*,uint16_t,int) {++encrypts;}
+struct SetupRetry {enum Step {Encrypt};};
+void begin_setup_command(SetupRetry::Step step) {assert(step==SetupRetry::Encrypt);++encrypts;}
 using bd_addr_t=uint8_t[6];
 using link_key_t=uint8_t[16];
 using link_key_type_t=uint8_t;
@@ -179,7 +181,7 @@ const Config &get_config() {return config;}
 int64_t get_absolute_time() {return now;}
 uint64_t time_us_64() {return now;}
 int64_t absolute_time_diff_us(int64_t from,int64_t to) {return to-from;}
-void bt_disconnect() {++disconnects;}
+bool bt_disconnect() {++disconnects; return true;}
 '''+activity+gyro_motion+r'''
 void receive(const uint8_t *packet,uint16_t size) {
 '''+idle_policy+r'''

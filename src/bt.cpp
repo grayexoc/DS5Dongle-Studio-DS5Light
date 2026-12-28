@@ -13,6 +13,7 @@
 #include "btstack_event.h"
 #include "btstack_run_loop.h"
 #include "link_health.h"
+#include "radio_policy.h"
 #include "zero_gate.h"
 #include "link_options.h"
 #include "scan_probe.h"
@@ -120,6 +121,21 @@ static uint32_t usb_feature_started_ms = 0;
 static bool usb_identity_pending = false;
 #endif
 static LinkHealth health;
+static SetupRetry setup_retry;
+static RadioWatch radio_watch;
+static bool radio_working = false;
+
+bool bt_radio_unresponsive(uint32_t now, bool paused) {
+    if (!radio_working) return false;
+    const auto action = radio_watch.tick(now, paused);
+    if (action == RadioWatch::Action::Query) {
+        radio_watch.sent(now);
+        if (!hci_can_send_command_packet_now() ||
+            hci_send_cmd(&hci_read_local_version_information) != ERROR_CODE_SUCCESS)
+            radio_watch.event(now);
+    }
+    return action == RadioWatch::Action::Recover;
+}
 static ScanProbe scan_probe;
 
 // HCI controller setting. Keep it across ACL reconnects, reset on stack restart.
@@ -566,6 +582,8 @@ void bt_get_signal_strength(int8_t *rssi) {
     }
 }
 
+bool bt_input_seen() { return health.seen; }
+
 bool bt_input_stale() {
     return bt_is_ready() && health.stale;
 }
@@ -817,6 +835,7 @@ static void pairing_search_tick() {
 static void start_pairing_window() {
     pairing_window_open = true;
     pairing_started_ms = pairing_retry_at_ms = to_ms_since_boot(get_absolute_time());
+    radio_watch.event(pairing_started_ms);
     pairing_failure_count = next_pairing_failure = 0;
     pairing_search_pending = true;
 }
@@ -848,6 +867,7 @@ static bool dualsense_eir(const uint8_t *packet, unsigned size) {
 
 void bt_bootsel_click_action() {
     manual_power_note_activity();
+    manual_power_expect_disconnect();
     start_pairing_window();
     if (bt_is_connected()) {
         bt_disconnect();
@@ -863,6 +883,9 @@ void bt_bootsel_click_action() {
 // explicitly re-pairs the controller (in PS+Share mode) and L2CAP HID opens.
 // Triggers a six-flash LED confirmation via bt_inquiring_led().
 void bt_bootsel_hold_action() {
+    if (setup_retry.step == SetupRetry::Create) pairing_attempt_failed();
+    setup_retry.clear();
+    manual_power_expect_disconnect();
     alternate_found = false;
     pairing_window_open = false;
     manual_power_note_activity();
@@ -912,7 +935,42 @@ void bt_bootsel_hold_action() {
     bt_clear_flash_last_toggle_ms = to_ms_since_boot(get_absolute_time());
 }
 
+static void send_setup_command(uint32_t now) {
+    const auto step = setup_retry.step;
+    if (!setup_retry.due(now)) return;
+    const bool create = step == SetupRetry::Create;
+    if (create ? (!new_pair || bt_is_connected()) :
+        (!bt_is_connected() || hid_setup_retiring || hid_channels_failed || link_encrypted)) {
+        setup_retry.clear();
+        return;
+    }
+    if (!setup_retry.expired(now)) {
+        setup_retry.defer(now);
+        if (!hci_can_send_command_packet_now()) return;
+        const auto result = create
+            ? hci_send_cmd(&hci_create_connection, current_device_addr,
+                           hci_usable_acl_packet_types(), 0, 0, 0, 1)
+            : step == SetupRetry::Auth
+                ? hci_send_cmd(&hci_authentication_requested, acl_handle)
+                : hci_send_cmd(&hci_set_connection_encryption, acl_handle, 1);
+        if (setup_retry.step != step || result == ERROR_CODE_COMMAND_DISALLOWED) return;
+        setup_retry.clear();
+        if (result == ERROR_CODE_SUCCESS) return;
+    }
+    setup_retry.clear();
+    if (create) pairing_attempt_failed();
+    else retire_hid_setup();
+}
+
+static void begin_setup_command(SetupRetry::Step step) {
+    const uint32_t now = to_ms_since_boot(get_absolute_time());
+    setup_retry.start(step, now);
+    send_setup_command(now);
+}
+
 void bt_inquiring_led() {
+    if (setup_retry.step != SetupRetry::Idle)
+        send_setup_command(to_ms_since_boot(get_absolute_time()));
     pairing_search_tick();
     // BOOTSEL clear-confirmation triple-flash takes priority over inquiry blink
     if (bt_clear_flash_toggles_remaining > 0) {
@@ -990,6 +1048,13 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
 
     const uint8_t event_type = hci_event_packet_get_type(packet);
 
+    if (event_type != HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS && event_type < 0x40 &&
+        radio_working && !bt_is_ready()) {
+        if (radio_watch.phase == RadioWatch::Waiting) radio_watch.reply();
+        else if (radio_watch.phase != RadioWatch::Off ||
+                 event_type == HCI_EVENT_CONNECTION_REQUEST || event_type == HCI_EVENT_CONNECTION_COMPLETE)
+            radio_watch.event(to_ms_since_boot(get_absolute_time()));
+    }
     switch (event_type) {
         case HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS: {
             if (size < 3 || size != 3u + 4u * packet[2]) break;
@@ -1003,7 +1068,8 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
         case BTSTACK_EVENT_STATE: {
             const uint8_t state = btstack_event_state_get_state(packet);
             printf("[BT] State: %u\n", state);
-            if (state == HCI_STATE_WORKING) {
+            radio_working = state == HCI_STATE_WORKING;
+            if (radio_working) {
                 afh.begin(to_ms_since_boot(get_absolute_time()));
                 manual_power_note_activity();
                 // Restore the original reconnect policy: the low-duty scan can
@@ -1016,6 +1082,8 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                 start_pairing_window();
                 pairing_search_tick();
             } else {
+                setup_retry.clear();
+                radio_watch.reply();
                 afh = {};
                 link_options = {};
             }
@@ -1071,9 +1139,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             if (device_found && !new_pair && !bt_is_connected()) {
                 printf("[HCI] Connecting to %s...\n", bd_addr_to_str(current_device_addr));
                 new_pair = true;
-                if (hci_send_cmd(&hci_create_connection, current_device_addr,
-                                 hci_usable_acl_packet_types(), 0, 0, 0, 1) != ERROR_CODE_SUCCESS)
-                    pairing_attempt_failed();
+                begin_setup_command(SetupRetry::Create);
                 break;
             }
             if (pairing_window_open && !new_pair && !bt_is_connected()) pairing_search_pending = true;
@@ -1193,7 +1259,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                 bd_addr_copy(current_device_addr, conn_addr);
                 printf("[HCI] ACL connected handle=0x%04X\n", handle);
                 printf("[HCI] Request authentication on handle=0x%04X\n", handle);
-                hci_send_cmd(&hci_authentication_requested, handle);
+                begin_setup_command(SetupRetry::Auth);
             } else {
                 bd_addr_t failed_addr;
                 hci_event_connection_complete_get_bd_addr(packet, failed_addr);
@@ -1254,7 +1320,7 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
                 manual_power_note_activity();
                 if (!pairing_window_open) gap_inquiry_start(30);
             } else {
-                hci_send_cmd(&hci_set_connection_encryption, handle, 1);
+                begin_setup_command(SetupRetry::Encrypt);
             }
             break;
         }
@@ -1302,6 +1368,8 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             if (acl_handle == HCI_CON_HANDLE_INVALID ||
                 hci_event_disconnection_complete_get_connection_handle(packet) != acl_handle ||
                 hci_event_disconnection_complete_get_status(packet) != ERROR_CODE_SUCCESS) break;
+            setup_retry.clear();
+            radio_watch.event(to_ms_since_boot(get_absolute_time()));
             pairing_backup.rollback();
             if (!hid_channels_failed) reset_disconnected_hid();
             cancel_setup_timers();
@@ -1341,6 +1409,8 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
             gap_connectable_control(1);
             gap_discoverable_control(1);
             const uint8_t reason = hci_event_disconnection_complete_get_reason(packet);
+            if (reason == 0x15 || (reason == 0x13 && !health.stale))
+                manual_power_expect_disconnect();
             pairing_attempt_failed();
             acl_handle = HCI_CON_HANDLE_INVALID;
             link_options.disconnect();
@@ -1388,6 +1458,8 @@ static void __not_in_flash_func(hci_packet_handler)(uint8_t packet_type, uint16_
 }
 
 static void finish_hid_setup() {
+    setup_retry.clear();
+    radio_watch.reply();
     new_pair = false;
     device_found = false;
     pairing_window_open = false;
@@ -1474,7 +1546,7 @@ static void __not_in_flash_func(l2cap_packet_handler)(uint8_t packet_type, uint1
                        static_cast<int64_t>(timeout_minutes) * 60 * 1000 * 1000) {
                 printf("disconnect when inactive\n");
                 inactive_time = now;
-                bt_disconnect();
+                if (bt_disconnect()) manual_power_expect_disconnect();
             }
         } else if (channel == hid_control_cid) {
             if (packet[0] == 0xA3 && size < 2) return;
@@ -1903,6 +1975,7 @@ bool set_feature_data(uint8_t reportId, uint8_t *data, uint16_t len) {
 }
 
 void bt_power_off_controller() {
+    manual_power_expect_disconnect();
     uint8_t bluetooth_control[47]{};
     bluetooth_control[0] = 0x02; // DualSense Bluetooth control: 1=on, 2=off.
     set_feature_data(0x08, bluetooth_control, sizeof(bluetooth_control));
