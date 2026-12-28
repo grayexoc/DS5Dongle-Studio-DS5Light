@@ -555,7 +555,7 @@ class App:
 
         self.mute_shortcut=MuteShortcut(); self._shortcut_dialog=None
 
-        root.title(f'DS5Light v{APP_VERSION} - Studio' + (f'  [{BUILD_ID}]' if BUILD_ID!='source' else '')); root.configure(bg=BG,borderwidth=0,highlightthickness=0)
+        root.title(f'DS5Light v{APP_VERSION} - Studio'); root.configure(bg=BG,borderwidth=0,highlightthickness=0)
 
         root.iconbitmap(default=str(Path(__file__).resolve().parent/'assets'/'dslight.ico'))
 
@@ -1154,6 +1154,10 @@ class App:
         ttk.Label(diagnostic_header,text=_ui_tr('오디오 진단'),font=(_ui_tr('맑은 고딕'),12,'bold')).pack(side='left')
         self.device_diagnostics_button=ttk.Button(diagnostic_header,text=_ui_tr('장치 진단 시험'),command=lambda:open_diagnostics(self))
         self.device_diagnostics_button.pack(side='right')
+        if BUILD_ID != 'source':
+            self.app_build_label = ttk.Label(diagnostic_header, style='Muted.TLabel',
+                                             text=ui_text('앱 빌드', 'App build') + ' ' + BUILD_ID)
+            self.app_build_label.pack(side='left', padx=(SPACE, 0))
         FieldTip(self.device_diagnostics_button,lambda:getattr(self,'device_diagnostics_hint',_ui_tr('지원 펌웨어에서 사용할 수 있습니다.')))
 
         diagnostic_content=tk.Frame(diagnostics_card,bg=CARD);diagnostic_content.pack(fill='both',expand=True)
@@ -3157,6 +3161,9 @@ def smoke(app,report):
     results['filter_off_maps_to_bypass']=app.controls.bypass and all(not w.enabled for w in app.filter_widgets)
     app.filter_switch.invoke()
     results['filter_on_maps_to_processing']=not app.controls.bypass
+    results['release_title'] = app.root.title() == f'DS5Light v{APP_VERSION} - Studio'
+    if BUILD_ID != 'source':
+        results['diagnostic_build_id'] = app.app_build_label.cget('text').endswith(BUILD_ID)
 
     if '--preset-test-path' in sys.argv:
 
