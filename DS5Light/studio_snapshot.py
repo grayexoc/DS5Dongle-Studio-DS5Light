@@ -81,7 +81,7 @@ def snapshot(preferred,cancel=lambda:False,binding=None,deadline=None):
             if cancel():raise RuntimeError(_ui_tr('Studio 작업 취소됨'))
             if time.monotonic()>=open_deadline:break
             if delay:
-                rows=devices()
+                rows=devices(lock_held=True)
                 # A mode change can replace the HID path while Windows is still enumerating it.
                 target=(binding.resolve_hid(rows) if known and binding.snapshot()==identity
                         else resolve_hid(rows,original_path,serial,container,
@@ -102,6 +102,7 @@ def snapshot(preferred,cancel=lambda:False,binding=None,deadline=None):
                 break
         if device is None:
             if open_error is not None:raise open_error
+            if getattr(rows,'verification_pending',False):raise TimeoutError('Studio HID busy')
             return dict(rows=rows,choose=True)
         client=SettingsClient(device,cancel=cancel)
         client.deadline=min(time.monotonic()+8,deadline) if deadline is not None else time.monotonic()+8
@@ -146,6 +147,6 @@ def snapshot(preferred,cancel=lambda:False,binding=None,deadline=None):
 def device_labels(rows,path,profile):
     result=[]
     for i,row in enumerate(rows):
-        label=row.get('product_string','DualSense')+f' · {i+1:02d}'
+        label=(row.get('product_string') or ('Studio XInput' if row.get('vendor_id')==0x1209 else 'DualSense'))+f' · {i+1:02d}'
         result.append(label)
     return result

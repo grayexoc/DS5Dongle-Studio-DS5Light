@@ -70,6 +70,7 @@ class ControllerPresence:
                 candidates=devices()
                 from device_binding import resolve_hid
                 target=binding.resolve_hid(candidates) if binding is not None else resolve_hid(candidates,path,serial)
+                if target is None and getattr(candidates,'verification_pending',False):raise TimeoutError('Studio HID busy')
                 result=(target is not None,target.get('serial_number') if target else serial,target)
             except Exception:
                 result=(None,serial)
@@ -87,6 +88,7 @@ class IdleControllerPresence:
     def __init__(self):
         self.results=queue.SimpleQueue();self.busy=False;self.closed=False
         self.armed=False;self.absent=False;self.generation=0;self.next_check=0.
+        self.pending_identity=None
     def arm(self):
         self.generation+=1;self.armed=True;self.absent=False
         self.next_check=time.monotonic()+self.INTERVAL
@@ -97,7 +99,7 @@ class IdleControllerPresence:
         except queue.Empty:pass
         else:
             self.busy=False
-            if generation==self.generation and enabled and self.armed:
+            if generation==self.generation and enabled and self.armed and self.pending_identity==binding.snapshot():
                 self.next_check=now+self.INTERVAL
                 if present is False:
                     self.armed=False;self.absent=True;result=False
@@ -110,6 +112,7 @@ class IdleControllerPresence:
         if not self.armed or self.busy or now<self.next_check:return result
         identity=binding.snapshot()
         if identity.hid_path is None:return result
+        self.pending_identity=identity
         self.busy=True;self.next_check=now+self.INTERVAL;generation=self.generation
         def work():
             from studio_slots import _DEVICE_LOCK,StudioClient
@@ -119,7 +122,9 @@ class IdleControllerPresence:
             try:
                 # This firmware hides the active controller PID on BT loss,
                 # or switches to its idle PID. Cached battery/RSSI is not proof.
-                row=binding.resolve_hid(devices())
+                rows=devices(lock_held=True)
+                row=binding.resolve_hid(rows)
+                if row is None and getattr(rows,'verification_pending',False):raise TimeoutError('Studio HID busy')
                 if row is not None and row['path']!=identity.hid_path:
                     import hid
                     device=hid.device()

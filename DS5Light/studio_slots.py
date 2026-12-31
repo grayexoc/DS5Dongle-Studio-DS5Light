@@ -288,7 +288,7 @@ def studio_features(path):
         device.close()
 
 
-def studio_xinput(row):
+def studio_xinput(row, *, lock_held=False):
     if row.get('usage_page') != 0xff00 or row.get('usage') != 1:
         return False
     if row.get('product_string') in ('Studio XInput Experiment', 'DualSense Wireless Controller', 'DualSense Edge Wireless Controller'):
@@ -300,12 +300,14 @@ def studio_xinput(row):
         return True
     import hid
     import re
-    if not _DEVICE_LOCK.acquire(blocking=False):
-        return cached_identity == identity
+    if not lock_held and not _DEVICE_LOCK.acquire(blocking=False):
+        return None
     try:
         _verified_xinput.pop(path, None)
-        # Probe only when the settings transaction lock is available.
-        if not {0x80, 0x81, 0x84} <= (studio_features(path) or set()):
+        features = studio_features(path)
+        if features is None:
+            return None
+        if not {0x80, 0x81, 0x84} <= features:
             return False
         device = hid.device()
         try:
@@ -316,22 +318,35 @@ def studio_xinput(row):
                 return True
             return False
         except (OSError, RuntimeError, TimeoutError, ValueError):
-            return False
+            return None
         finally:
             device.close()
     finally:
-        _DEVICE_LOCK.release()
+        if not lock_held:
+            _DEVICE_LOCK.release()
 
 
-def devices():
+class DeviceRows(list):
+    verification_pending = False
+
+
+def devices(*, lock_held=False):
     import hid
     sony = [d for d in hid.enumerate(1356, 0) if d.get('product_id') in (3302, 3570) and d.get('usage_page') == 1 and d.get('usage') in (4, 5)]
     candidates = hid.enumerate(0x1209, 1)
     paths = {row['path'] for row in candidates}
     for path in _verified_xinput.copy().keys() - paths:
         _verified_xinput.pop(path, None)
-    xinput = [d for d in candidates if studio_xinput(d)]
-    return sony + xinput
+    rows = DeviceRows(sony)
+    for row in candidates:
+        verified = studio_xinput(row, lock_held=lock_held)
+        if verified:
+            rows.append(row)
+        elif verified is None:
+            rows.verification_pending = True
+    return rows
+
+
 def run_device(path,index=None,action=None):
     import hid
     if action not in (None,'read_profile','read_profile_state','read_usb_mode','read_battery','reconnect_usb'):raise ValueError('Unsupported Studio operation')

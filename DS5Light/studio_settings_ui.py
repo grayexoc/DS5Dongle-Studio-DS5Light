@@ -829,7 +829,13 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
 
     def read(self,confirm=True):
         if self.busy:return
-        if confirm and self.doc.dirty and (not getattr(self,'failed_draft',None) or self.doc.macro_changes) and not messagebox.askyesno(_ui_tr('설정 새로 고침'),_ui_tr('미적용 변경을 취소하고 장치에서 다시 읽을까요?'),parent=self.parent):return
+        if confirm and self.doc.dirty:
+            draft=getattr(self,'failed_draft',None)
+            owner=self._draft_owner() if draft else None
+            recoverable=owner and draft==(owner,self.doc.baseline,self.doc.user_changes)
+            if not recoverable or self.doc.macro_changes:
+                if not messagebox.askyesno(_ui_tr('설정 새로 고침'),_ui_tr('미적용 변경을 취소하고 장치에서 다시 읽을까요?'),parent=self.parent):return
+                if owner and draft[0]==owner:self.failed_draft=None
         from studio_snapshot import snapshot
         preferred=self.path or self.app.studio.profile_path
         binding=self.app.studio.binding
@@ -1210,7 +1216,9 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
             self.unsupported_fields=set(result.get('unsupported',()))
             self.pico_recognized=not result.get('choose',False)
             if result.get('choose') and not result['rows']:self.app.studio.mark_pico_absent()
-            self.device_rows=result['rows'];self.device_choice.configure(values=[(d.get('product_string') or 'DualSense')+f' · {i+1:02d}' for i,d in enumerate(self.device_rows)])
+            from studio_snapshot import device_labels
+            self.device_rows=result['rows']
+            self.device_choice.configure(values=device_labels(self.device_rows,None,None))
             if result.get('choose'):
                 message = ('연결 장치를 선택한 뒤 새로 고침을 누르세요.' if result['rows'] else
                            'Studio를 찾지 못했습니다. 패드 페어링, USB 연결, HidHide 설정을 확인하세요.')
@@ -1232,7 +1240,6 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
                 self.profile_revision=profile.get('config_token') if profile else None
                 self.profile_catalog_revision=(profile or {}).get('catalog_revision')
                 self.profile_save_needed=bool(profile and profile.get('edited'))
-                from studio_snapshot import device_labels
                 self.device_choice.configure(values=device_labels(self.device_rows,self.path,profile))
                 if profile:self.app.studio._observe_profile(self.path,profile);self.app.studio._sync_current_profile(self.path,profile);self.app.studio.enforce_haptics_policy()
                 serial=next((d.get('serial_number') for d in self.device_rows if d['path']==self.path),None)

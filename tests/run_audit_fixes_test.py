@@ -635,6 +635,76 @@ int main(){
 """)
 
 s=(root/'src/audio.cpp').read_text(encoding='utf-8')
+# Exercise production USB framing, including split samples and chimes between reads.
+s=(root/'src/audio.cpp').read_text(encoding='utf-8')
+a=s.index('    int16_t raw[192]')
+b=s.index('    // Diagnostic: expose',a)
+run('usb-partial-pcm',r"""
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+using uint=unsigned;
+constexpr int CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX=4;
+uint8_t usb_remainder[8], input[384];
+unsigned usb_remainder_bytes, available;
+unsigned tud_audio_read(void *dst,unsigned capacity){
+    const auto count=std::min(capacity,available);
+    memcpy(dst,input,count);return count;
+}
+void check(bool synthetic_chime){
+    uint8_t expected[384]{};
+    const auto prefix=usb_remainder_bytes;
+    if(!synthetic_chime){
+        memcpy(expected,usb_remainder,prefix);
+        memcpy(expected+prefix,input,std::min(384u-prefix,available));
+    }
+"""+s[a:b]+r"""
+    assert(bytes_read==(synthetic_chime?384:std::min(384u,prefix+available)));
+    assert(!memcmp(expected,raw,bytes_read));
+    if(synthetic_chime)assert(usb_remainder_bytes==prefix);
+    else {
+        assert(usb_remainder_bytes==bytes_read%8);
+        assert(!memcmp(usb_remainder,expected+bytes_read-usb_remainder_bytes,usb_remainder_bytes));
+    }
+}
+int main(){
+    for(unsigned i=0;i<384;i++)input[i]=i+1;
+    for(unsigned prefix=0;prefix<8;prefix++)for(available=0;available<=384;available++){
+        memset(usb_remainder,0xA5,8);usb_remainder_bytes=prefix;
+        check(true);check(false);
+    }
+}
+""")
+
+run('mic-direct-decode',r"""
+#include <cassert>
+#include <cstdint>
+#define __not_in_flash_func(x) x
+constexpr int MIC_FRAMES=480,MIC_CHANNELS=1,MIC_OPUS_SIZE=71,OPUS_RESET_STATE=0,OPUS_OK=0;
+struct mic_element{uint32_t generation;uint8_t data[71];};
+struct mic_decode_element{uint32_t generation;int16_t data[480];uint16_t len;};
+int mic_fifo,mic_decode_fifo,result,resets,published;
+int *decoder=&mic_fifo;
+int16_t *destination;
+bool queue_try_remove(int*,mic_element *p){if(p)p->generation=1;return true;}
+bool queue_is_full(int*){return false;}
+int opus_decoder_ctl(int*,int){++resets;return 0;}
+int opus_decode(int*,uint8_t*,int,int16_t *dst,int n,bool){
+    destination=dst;for(int i=0;i<result&&i<n;++i)dst[i]=i;return result;
+}
+void queue_try_add(int*,mic_decode_element *p){
+    assert(p->data==destination&&p->generation==1&&p->len==2*result);
+    for(int i=0;i<result;++i)assert(p->data[i]==i);
+    ++published;
+}
+"""+extract(s,'static void __not_in_flash_func(mic_proc)() {')+r"""
+int main(){
+    result=-1;mic_proc();result=0;mic_proc();assert(!published);
+    result=480;mic_proc();result=120;mic_proc();assert(published==2&&resets==1);
+}
+""")
+
 a=s.index('    static mic_decode_element mic_pb{};');b=s.index('    // 1.',a)
 run('mic-mute',r"""
 #include <algorithm>
@@ -674,6 +744,10 @@ void process(){
 }
 int main(){process();assert(captured[0]==1&&captured[1]==1&&captured[959]==480);mute[1]=1;process();for(auto x:captured)assert(x==0);mute[1]=0;process();assert(captured[0]==1);volume[1]=20;process();assert(captured[959]==4800);volume[1]=48;process();assert(captured[959]==32767);volume[1]=-20;process();assert(captured[959]==480);volume[1]=0;write_limit=400;process();assert(captured[199]==100);process();assert(captured[0]==101);
  mic_active=false;capture_bytes=0;process();assert(capture_bytes==0);mic_active=true;++mic_stream_generation;write_limit=1920;process();assert(captured[0]==1);
+ write_limit=400;process();mute[1]=1;write_limit=0;process();mute[1]=0;
+ write_limit=1920;process();assert(capture_bytes==1520);
+ for(int i=0;i<760;++i)assert(captured[i]==0);
+ process();assert(captured[0]==1);
  write_limit=0;process();mic_now_mock+=20;write_limit=1920;process();assert(captured[0]==1);
  capture_bytes=0;stale_mic=1;int before=playback_ticks;process();assert(capture_bytes==0&&playback_ticks==before+1);stale_mic=0;process();assert(capture_bytes>0);
  write_limit=400;process();assert(capture_bytes==400);
@@ -1358,7 +1432,7 @@ run('usb-catchup',r"""
 #include <cassert>
 #include <cstdio>
 unsigned bytes=0,now=0,cost=100,calls=0,polls=0,tasks=0;bool progress=true;
-unsigned tud_audio_available(){return bytes;}uint32_t time_us_32(){return now;}
+unsigned queries=0;unsigned tud_audio_available(){++queries;return bytes;}uint32_t time_us_32(){return now;}
 void audio_loop(){++calls;now+=cost;if(progress)bytes=bytes>384?bytes-384:0;}
 void cyw43_arch_poll(){++polls;}void tud_task(){++tasks;}
 bool report_dirty=false;
@@ -1368,7 +1442,7 @@ void service(){
 }
 int main(){
  service();assert(calls==1&&polls==0); // still services resets/microphone without OUT PCM
- calls=0;bytes=1152;service();assert(calls==3&&bytes==0&&polls==2&&tasks==2);
+ calls=queries=0;bytes=1152;service();assert(calls==3&&bytes==0&&polls==2&&tasks==2&&queries==5);
  calls=polls=tasks=0;bytes=10000;service();assert(calls==3&&polls==2); // hard iteration bound
  calls=polls=tasks=0;cost=300;bytes=1152;service();assert(calls==2&&polls==1);
  calls=polls=tasks=0;cost=100;bytes=1152;progress=false;service();assert(calls==1&&polls==0);

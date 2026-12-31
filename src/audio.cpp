@@ -566,6 +566,7 @@ void __not_in_flash_func(audio_loop)() {
     static mic_decode_element mic_pb{};
     static int16_t mic_stereo[MIC_FRAMES * 2];
     static uint16_t mic_pending = 0, mic_offset = 0;
+    static bool mic_silenced = false;
     static uint32_t mic_started_ms = 0, mic_generation = 0;
     const uint32_t mic_now = to_ms_since_boot(get_absolute_time());
     const bool mic_stream_active = audio_mic_active();
@@ -586,25 +587,33 @@ void __not_in_flash_func(audio_loop)() {
         // mic (matching the real DS5) so Windows doesn't conflict with its cached
         // DS5 audio format. Duplicate each mono sample into L and R.
         const int mono_samples = mic_pb.len / 2;
-        const float mic_db = std::clamp(volume[1], 0.0f, 48.0f);
-        static float cached_mic_db = -1.0f, mic_gain = 1.0f;
-        if (mic_db != cached_mic_db) {
-            mic_gain = std::pow(10.0f, mic_db / 20.0f);
-            cached_mic_db = mic_db;
+        mic_silenced = mute[1];
+        if (mic_silenced) {
+            memset(mic_stereo, 0, mono_samples * 2 * sizeof(int16_t));
+        } else {
+            const float mic_db = std::clamp(volume[1], 0.0f, 48.0f);
+            static float cached_mic_db = -1.0f, mic_gain = 1.0f;
+            if (mic_db != cached_mic_db) {
+                mic_gain = std::pow(10.0f, mic_db / 20.0f);
+                cached_mic_db = mic_db;
+            }
+            for (int i = 0; i < mono_samples; i++) {
+                const auto sample = static_cast<int16_t>(std::clamp(
+                    mic_pb.data[i] * mic_gain, -32768.0f, 32767.0f));
+                mic_stereo[2 * i] = sample;
+                mic_stereo[2 * i + 1] = sample;
+            }
         }
-        for (int i = 0; i < mono_samples; i++) {
-            const auto sample = static_cast<int16_t>(std::clamp(
-                mic_pb.data[i] * mic_gain, -32768.0f, 32767.0f));
-            mic_stereo[2 * i] = sample;
-            mic_stereo[2 * i + 1] = sample;
-        }
-        if (mute[1]) memset(mic_stereo, 0, mono_samples * 2 * sizeof(int16_t));
         mic_pending = static_cast<uint16_t>(mono_samples * 2 * sizeof(int16_t));
         mic_offset = 0;
         mic_started_ms = mic_now;
     }
     if (mic_pending) {
-        if (mute[1]) memset(mic_stereo, 0, sizeof(mic_stereo));
+        // Silence the pending tail once, even when USB accepts no bytes.
+        if (mute[1] && !mic_silenced) {
+            memset(reinterpret_cast<uint8_t *>(mic_stereo) + mic_offset, 0, mic_pending);
+            mic_silenced = true;
+        }
         const uint16_t written = tud_audio_write(reinterpret_cast<uint8_t *>(mic_stereo) + mic_offset, mic_pending);
         mic_offset += written;
         mic_pending -= written;
@@ -615,8 +624,11 @@ void __not_in_flash_func(audio_loop)() {
     if (synthetic_chime && (!chiming || !profile_chime.synthetic_due(time_us_32()))) return;
     if (!synthetic_chime) profile_chime.host_input(time_us_32());
 
-    int16_t raw[192]{};
-    if (!synthetic_chime) memcpy(raw, usb_remainder, usb_remainder_bytes);
+    // USB fills the prefix after the carry bytes. Only a synthetic chime
+    // consumes a full block without a read and needs a silent base.
+    int16_t raw[192];
+    if (synthetic_chime) memset(raw, 0, sizeof(raw));
+    else memcpy(raw, usb_remainder, usb_remainder_bytes);
     const uint32_t bytes_read = synthetic_chime ? sizeof(raw) : usb_remainder_bytes + tud_audio_read(
         reinterpret_cast<uint8_t *>(raw) + usb_remainder_bytes,
         sizeof(raw) - usb_remainder_bytes);
@@ -1388,8 +1400,8 @@ static void __not_in_flash_func(mic_proc)() {
         if (opus_decoder_ctl(decoder, OPUS_RESET_STATE) != OPUS_OK) return;
         decoder_generation = mic_packet.generation;
     }
-    static int16_t decoded_data[MIC_FRAMES * MIC_CHANNELS];
-    auto decoded_samples = opus_decode(decoder, mic_packet.data, MIC_OPUS_SIZE, decoded_data, MIC_FRAMES, false);
+    static mic_decode_element decode_element{};
+    auto decoded_samples = opus_decode(decoder, mic_packet.data, MIC_OPUS_SIZE, decode_element.data, MIC_FRAMES, false);
     if (decoded_samples <= 0) {
         // Gated behind ENABLE_VERBOSE: printf pulls the newlib formatting chain
         // (flash) onto core1's path. Release builds compile it out so core1's
@@ -1399,10 +1411,8 @@ static void __not_in_flash_func(mic_proc)() {
 #endif
         return;
     }
-    static mic_decode_element decode_element{};
     decode_element.generation = mic_packet.generation;
     decode_element.len = decoded_samples * MIC_CHANNELS * sizeof(int16_t);
-    memcpy(decode_element.data, decoded_data, decode_element.len);
     if (queue_is_full(&mic_decode_fifo)) {
         queue_try_remove(&mic_decode_fifo, NULL);
     }

@@ -1603,13 +1603,23 @@ class App:
 
     def _render_slider_values(self):
         foreground = FG if self.filter_on.get() else DISABLED
-        self.value_label.configure(text=f'{self.strength.get():.0f}%', foreground=foreground)
-        self.impact_label.configure(text=f'{self.impact.get():.0f}%', foreground=foreground)
         applied=product_status.output(self.engine)
         gain=(self.gain.get()/100 if self.gain_slider.enabled else 1) if not applied else applied[0]
         limited=(applied and applied[1]) or (not applied and not self.gain_slider.enabled and self.gain.get()>100)
-        self.gain_limit.configure(text=ui_text('보호','Limited') if limited else '')
-        self.gain_value.configure(text=f'{gain:g}x')
+        labels = (self.value_label, self.impact_label, self.gain_limit, self.gain_value)
+        display = ((f'{self.strength.get():.0f}%', foreground),
+                   (f'{self.impact.get():.0f}%', foreground),
+                   (ui_text('보호','Limited') if limited else '', None),
+                   (f'{gain:g}x', None))
+        previous = getattr(self, '_slider_display', None)
+        for index, (text, color) in enumerate(display):
+            if previous is not None and previous[index] == display[index]:
+                continue
+            if color is None:
+                labels[index].configure(text=text)
+            else:
+                labels[index].configure(text=text, foreground=color)
+        self._slider_display = display
 
     def _engine_display_state(self):
         engine = self.engine

@@ -25,6 +25,23 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(result['path'],b'new');self.assertEqual(len(self.waits),3)
         snapshot.assert_called_once();self.assertEqual(snapshot.call_args.kwargs['deadline'],30);client.read_macros.assert_called_once()
         client.write_fields.assert_not_called();client.save_flash.assert_not_called();client.reconnect_usb.assert_not_called()
+    def test_v62_reconnect_with_bulk_capability(self):
+        header=dict(PROFILE,config_token='0011223344556677',catalog_revision=7,guarded_bulk=True)
+        result=fresh()
+        result['profile'].update(header)
+        result['values']['usb_gamepad_mode']=1
+        row=dict(ROW,vendor_id=0x1209,product_id=1)
+        binding=Mock()
+        binding.resolve_hid.side_effect=lambda rows:next(iter(rows),None)
+        client=Mock()
+        client.profile.return_value=header
+        with patch.object(recovery.time,'monotonic',lambda:self.clock),patch.object(recovery,'devices',return_value=[row]),patch.object(recovery,'snapshot',return_value=result),patch('hid.device'),patch.object(recovery,'SettingsClient',return_value=client):
+            actual=recovery.wait_for_macros(b'old','ours',self.cancel,timeout=4,usb_mode_binding=binding,usb_mode=1)
+        self.assertIs(actual,result)
+        self.assertEqual(self.waits,[.8])
+        client.read_macros.assert_called_once()
+        client.reconnect_usb.assert_not_called()
+
     def test_catalog_revision_is_checked_against_snapshot(self):
         initial=dict(PROFILE,config_token='1234',catalog_revision=7)
         changed=dict(initial,catalog_revision=8)
@@ -309,6 +326,18 @@ class RecoveryUITests(unittest.TestCase):
         self.assertFalse(e.resume);self.assertFalse(e.write_ready);self.assertTrue(e.uncertain)
         self.assertEqual(e.doc.macros,new);self.assertIn('확인',e.progress.cget('text'))
         c.save_flash.assert_not_called();c.commit_macros.assert_called_once()
+    def test_shared_hidden_serial_retains_parent_for_readback(self):
+        e,c,new=self.prepare()
+        old=dict(e.device_rows[0],serial_number=None,container_id='old',usb_parent_id='same')
+        e.device_rows=[old]
+        changed=dict(old,path=b'new',container_id='new')
+        with patch('windows_device_identity.usb_port_paths',return_value=()):
+            _,refresh=self.transaction(e,c,fresh(),shared=True)
+        binding=refresh.call_args.kwargs.get('device_binding')
+        self.assertIsNotNone(binding)
+        self.assertEqual(binding.resolve_hid([changed],allow_mode_change=False),changed)
+        self.assertIsNone(binding.resolve_hid([dict(changed,usb_parent_id='foreign')],allow_mode_change=False))
+
     def test_shared_reconnect_same_serial_keeps_local_profile_draft_writable(self):
         e,c,new=self.prepare();e.changed('auto_haptics_gain',100)
         e.profile_revision = 'loaded'

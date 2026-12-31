@@ -200,9 +200,9 @@ class Processor:
         floor = np.maximum(1e-10, self.bg*.015)
         onset_ratio = self.fast_energy / np.maximum(old_slow, floor)
         background_ratio = self.slow_energy / np.maximum(self.bg, floor)
-        contrast = np.clip((background_ratio-1.25)/3., 0, 1)
-        onset = np.clip((onset_ratio-1.8)/2.2, 0, 1)
-        onset *= np.clip((self.fast_energy-floor)/(floor*8+1e-12),0,1)
+        contrast = ((background_ratio-1.25)/3.).clip(0, 1)
+        onset = ((onset_ratio-1.8)/2.2).clip(0, 1)
+        onset *= ((self.fast_energy-floor)/(floor*8+1e-12)).clip(0, 1)
         if band_features is not None:
             # Rows are instantaneous mean-square, fast envelope, slow envelope, and onset.
             band_features[:] = energy, self.fast_energy, self.slow_energy, onset
@@ -220,7 +220,7 @@ class Processor:
         new_event = event & ~self.was_event & (self.event_cooldown<=0)
         self.learn_pause[new_event] = .080
         self.event_cooldown[new_event] = .25
-        self.was_event = event.copy()
+        self.was_event = event
         rising = self.slow_energy > self.bg
         rise_alpha = self._bg_rise_start if self.age < .20 else self._bg_rise_normal
         alpha = np.where(rising, rise_alpha, self._bg_fall)
@@ -237,7 +237,7 @@ class Processor:
                       (self.fast_energy <= self.slow_energy * 1.6) &
                       (background_ratio > 1.6))
             self.stable_rise = np.where(stable, np.minimum(self.stable_rise + dt, .30), 0.)
-            contrast *= 1 - .65 * np.clip((self.stable_rise - .18) / .12, 0, 1)
+            contrast *= 1 - .65 * ((self.stable_rise - .18) / .12).clip(0, 1)
         else:
             self.stable_rise.fill(0)
         protection = np.maximum(contrast, np.where(self.hold>0,1.,onset))
@@ -324,7 +324,7 @@ class Processor:
         for band in range(1, band_count):
             np.multiply(bands[band], ramp[band, :, None], out=self._weighted[:n])
             np.add(y, self._weighted[:n], out=y)
-        np.clip(y, -1, 1, out=y)
+        y.clip(-1, 1, out=y)
         return y.astype(np.float32)
 
 class StreamingResampler:

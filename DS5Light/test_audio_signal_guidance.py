@@ -43,6 +43,8 @@ class GuidanceTests(unittest.TestCase):
         after=before[:];struct.pack_into('<I',after,43,6000);struct.pack_into('<H',after,13,0)
         struct.pack_into('<HHI',after,48,0,0,1)
         counters=response(2)
+        # Page 2 contains four counters, not the status flags and channel count from page 0.
+        struct.pack_into('<4I', counters, 9, 0, 0, 0, 0)
         from device_diagnostics import decode_status,SPEAKER_COUNTERS
         report=dict(status=decode_status(before),speaker_counters=dict.fromkeys(SPEAKER_COUNTERS,0))
         with patch('device_diagnostics.tagged_command',side_effect=[after,counters]):finish_speaker_measurement(Mock(),report,6000,lambda:False)

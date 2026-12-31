@@ -432,8 +432,8 @@ class StudioPanel(StartupDiscovery):
 
         if not profile or profile.get('auto_haptics_enable') not in (0,1,2):return
 
+        if path!=self.profile_path or not getattr(self,'pico_available',False):self.controller_connected=None
         self.pico_available=True
-        if path!=self.profile_path:self.controller_connected=None
         if 'controller_ready' in profile:self.controller_connected=profile['controller_ready']
         self.initial_connected=True
 

@@ -121,6 +121,8 @@ class SaveFlow:
         before=copy.deepcopy(self.doc.macro_baseline)
         stamp=copy.deepcopy(self.profile_stamp);path=self.path
         serial=next((d.get('serial_number') for d in self.device_rows if d['path']==path),None) or self.app.studio.device_serials.get(path)
+        from studio_reconnect import capture_reconnect_binding
+        recovery_binding=capture_reconnect_binding(self.device_rows,path) if not serial else None
         self.after_shared_save=after
         def send(client):
             client.require_write_tags()
@@ -153,7 +155,7 @@ class SaveFlow:
             self.results.put(('progress',_ui_tr('Pico 재연결 및 매핑 저장 결과 확인 중…'),None))
             from studio_reconnect import wait_for_macros
             try:
-                fresh=wait_for_macros(path,serial,self.cancel)
+                fresh=wait_for_macros(path,serial,self.cancel,device_binding=recovery_binding)
                 if fresh['macros']!=result['macros']:raise RuntimeError(_ui_tr('공유 매크로 저장 후 조회값이 다릅니다.'))
                 result['reloaded']=fresh
             except Exception as exc:result['reload_error']=str(exc)

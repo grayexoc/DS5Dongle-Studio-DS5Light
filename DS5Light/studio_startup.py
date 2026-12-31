@@ -33,6 +33,8 @@ def initial_profile(binding,cancel,deadline):
     known=bool(identity.hid_path or identity.serial or identity.container_id or identity.usb_parent_id)
     target=binding.resolve_hid(rows,allow_unique=True)
     candidates=[target] if target is not None else ([] if known else rows)
+    if getattr(rows,'verification_pending',False) and (not known or target is None):
+        raise TimeoutError('Studio HID busy')
     if not candidates:return NO_HID_CANDIDATE
     if cancel() or time.monotonic()>=deadline:return None
     if not _DEVICE_LOCK.acquire(blocking=False):raise TimeoutError('Studio HID busy')

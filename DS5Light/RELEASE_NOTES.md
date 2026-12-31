@@ -1,3 +1,27 @@
+# v1.2.12
+
+### English
+
+Use `DS5Light-win-x64-v1.2.12.zip` with `ds5-studio-light_v63.uf2` for Raspberry Pi Pico 2 W.
+
+- **Xbox mode.** DS5Light retries detection when the Pico takes time to respond after a mode or profile change. A delayed response no longer overrides a newer device selection.
+- **Studio settings.** The app can verify shared macro saves after a USB path change when it can identify the same Pico with its serial hidden. Refresh now warns you about edits made after a failed apply.
+- **Preferences.** The app remembers the alternate settings location when the app folder becomes writable again. Build IDs appear in Settings and Diagnostics.
+- **Audio.** Studio reduces redundant USB audio reads and microphone buffer copies. DS5Light reduces temporary allocations in the audio haptics filter and skips redundant slider updates.
+
+**If you’re using DS5Light for the first time or upgrading from a version earlier than v1.2.2**, apply the Mix or Replace preset under **Studio settings → Profile slots → Recommended presets** before using audio haptics. Back up the destination slot before saving. Haptic strength depends on Windows and game volume.
+
+### 한국어
+
+Windows 앱 `DS5Light-win-x64-v1.2.12.zip`과 Raspberry Pi Pico 2 W용 펌웨어 `ds5-studio-light_v63.uf2`를 함께 사용하세요.
+
+- **Xbox 모드.** 모드나 프로필을 전환한 뒤 Pico 응답이 늦으면 앱이 연결을 다시 확인합니다. 장치 선택을 바꾸면 이전 장치의 늦은 응답은 무시합니다.
+- **Studio 설정.** USB 시리얼을 숨긴 상태에서 장치 경로가 바뀌어도 같은 Pico를 식별할 수 있으면 공유 매크로 저장 결과를 확인합니다. 설정 적용에 실패한 뒤 추가로 편집한 내용이 있으면 새로 고침 전에 확인 메시지를 표시합니다.
+- **앱 설정.** 앱 폴더에 다시 쓸 수 있게 되어도 사용자가 선택한 설정 저장 위치를 기억합니다. 빌드 ID는 설정·진단에서 확인할 수 있습니다.
+- **오디오.** 펌웨어에서 USB 오디오 중복 조회와 마이크 버퍼 복사를 줄였습니다. 앱에서는 오디오햅틱 필터의 임시 메모리 할당과 슬라이더 표시 갱신을 줄였습니다.
+
+**처음 사용하거나 v1.2.2보다 오래된 버전에서 업그레이드하는 경우**, 오디오햅틱 사용 전에 **Studio 설정 → 프로필 슬롯 → 추천 프리셋**에서 믹스 또는 대체 프리셋을 적용하세요. 저장하기 전에 대상 슬롯을 백업하세요. 햅틱 세기는 Windows와 게임 음량의 영향을 받습니다.
+
 # v1.2.11
 
 ### English

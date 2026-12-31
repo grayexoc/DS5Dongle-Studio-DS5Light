@@ -4,6 +4,27 @@ from unittest.mock import Mock,patch
 
 
 class ProductTests(unittest.TestCase):
+    def test_slider_updates_only_changed_labels(self):
+        from app import App
+        view = NS(engine=None, filter_on=Mock(), gain_slider=NS(enabled=True),
+                  gain=Mock(), strength=Mock(), impact=Mock(), value_label=Mock(),
+                  impact_label=Mock(), gain_limit=Mock(), gain_value=Mock())
+        for field, value in [('filter_on', True), ('strength', 40), ('impact', 90), ('gain', 100)]:
+            getattr(view, field).get.return_value = value
+        App._render_slider_values(view)
+        App._render_slider_values(view)
+        view.strength.get.return_value = 55
+        App._render_slider_values(view)
+        self.assertEqual(view.value_label.configure.call_count, 2)
+        self.assertEqual(view.impact_label.configure.call_count, 1)
+        view.filter_on.get.return_value = False
+        view.gain.get.return_value = 300
+        view.gain_slider.enabled = False
+        App._render_slider_values(view)
+        self.assertEqual(view.impact_label.configure.call_count, 2)
+        self.assertEqual(view.gain_limit.configure.call_count, 2)
+        self.assertEqual(view.gain_value.configure.call_count, 1)
+
     def test_recovery_never_writes_to_another_device(self):
         from studio_settings_ui import StudioSettings
         editor=StudioSettings.__new__(StudioSettings)

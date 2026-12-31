@@ -10,16 +10,21 @@ from studio_profile_events import ProfileEvents
 class PicoAbsent(RuntimeError):pass
 
 
-def read_current(identity,previous=None,full=False,*,binding=None):
+def read_current(identity,previous=None,full=False,*,binding=None,check_ready=False):
     import hid
     if not _DEVICE_LOCK.acquire(blocking=False):return None
+    locked=True
     try:
         target=None;device=None
         try:
             device=hid.device();device.open_path(identity.hid_path)
         except OSError:
             if device is not None:device.close();device=None
+            _DEVICE_LOCK.release()
+            locked=False
             rows=devices()
+            if not _DEVICE_LOCK.acquire(blocking=False):return None
+            locked=True
             if binding is not None:
                 if binding.snapshot()!=identity:return None
                 target=binding.resolve_hid(rows,external_mode_change=True)
@@ -27,6 +32,7 @@ def read_current(identity,previous=None,full=False,*,binding=None):
                 from windows_device_identity import hid_container
                 rows=[dict(row,container_id=row.get('container_id') or hid_container(row['path'])) for row in rows]
             if binding is None:target=resolve_hid(rows,identity.hid_path,identity.serial,identity.container_id)
+            if target is None and getattr(rows,'verification_pending',False):raise TimeoutError('Studio HID busy')
             if target is None:raise PicoAbsent(_ui_tr('선택한 Pico 재연결 대기'))
             device=hid.device()
             try:device.open_path(target['path'])
@@ -51,10 +57,15 @@ def read_current(identity,previous=None,full=False,*,binding=None):
                 for key in keys:
                     if key in previous:profile.setdefault(key,previous[key])
             if binding is not None and binding.snapshot()!=identity:return None
+            if check_ready:
+                from studio_settings_protocol import SettingsClient
+                profile=dict(profile,controller_ready=SettingsClient(device).controller_ready())
+                if binding is not None and binding.snapshot()!=identity:return None
             return dict(path=target['path'] if target else identity.hid_path,row=target,profile=profile,
                         full=checked,extended=extended)
         finally:device.close()
-    finally:_DEVICE_LOCK.release()
+    finally:
+        if locked:_DEVICE_LOCK.release()
 
 class ProfileWatch:
     INTERVAL=3.
@@ -121,9 +132,10 @@ class ProfileWatch:
         if (self.closed or key is None or paused or self.busy or now<self.next_check or not identity.hid_path):return result
         self.events.changed=False
         generation=self.generation;previous=dict(self.profile) if self.profile else None;full=now>=self.next_full
+        check_ready=bool(self.failures or self.recovery_until)
         self.busy=True;self.next_check=now+self.INTERVAL
         def work():
-            try:self.results.put((generation,read_current(identity,previous,full,binding=binding),None))
+            try:self.results.put((generation,read_current(identity,previous,full,binding=binding,check_ready=check_ready),None))
             except Exception as exc:self.results.put((generation,None,type(exc)))
         try:start_thread(threading.Thread(target=work,name='DS5Light-profile-watch',daemon=True))
         except Exception as exc:self.results.put((generation,None,type(exc)))

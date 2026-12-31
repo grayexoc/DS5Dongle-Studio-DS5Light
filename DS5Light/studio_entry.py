@@ -57,7 +57,9 @@ class EntryQueries:
         """Keep staged values and read only missing values into their baseline."""
         self.lightbar_supported=all(k in result.get('values',{}) for k in ('lightbar_fixed','lightbar_rgb'))
         self.unsupported_fields=set(result.get('unsupported',()))
-        self.device_rows=result['rows'];self.device_choice.configure(values=[d.get('product_string','DualSense')+f' · {i+1:02d}' for i,d in enumerate(self.device_rows)])
+        from studio_snapshot import device_labels
+        self.device_rows=result['rows']
+        self.device_choice.configure(values=device_labels(self.device_rows,None,None))
         self.pico_recognized=not result.get('choose',False)
         if result.get('choose'):
             if not result['rows']:self.app.studio.mark_pico_absent()
@@ -90,7 +92,6 @@ class EntryQueries:
         self.profile_catalog_revision=(profile or {}).get('catalog_revision')
         self.loaded=bool(self.doc.values);self.external_stale=False
         self.profile_save_needed=bool(profile and profile.get('edited')) or getattr(self,'profile_save_needed',False) and not changed
-        from studio_snapshot import device_labels
         self.device_choice.configure(values=device_labels(self.device_rows,self.path,profile))
         self.write_ready=profile is not None and result.get('cfg') in (19,20,21,22) and not self.uncertain
         self.device_choice.current(next(i for i,d in enumerate(self.device_rows) if d['path']==self.path))

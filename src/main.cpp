@@ -1645,7 +1645,9 @@ int main() {
         for (unsigned block = 0; block < 3; ++block) {
             const auto available = tud_audio_available();
             audio_loop();
-            if (block == 2 || tud_audio_available() < 384 || tud_audio_available() >= available ||
+            if (block == 2) break;
+            const auto remaining = tud_audio_available();
+            if (remaining < 384 || remaining >= available ||
                 time_us_32() - audio_started_us >= 500) break;
             cyw43_arch_poll();
             tud_task();

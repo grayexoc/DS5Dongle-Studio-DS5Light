@@ -19,10 +19,10 @@ def writable(path):
 def choose_path(path, user_root, confirm):
     key=hashlib.sha256(str(path.resolve()).casefold().encode('utf8')).hexdigest()[:16]
     target=Path(user_root)/'preferences'/key/path.name
-    if writable(path):
-        return path
     if target.exists():
         return target
+    if writable(path):
+        return path
     if not confirm():
         return path
     target.parent.mkdir(parents=True,exist_ok=True)

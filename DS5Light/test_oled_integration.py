@@ -227,6 +227,49 @@ class WatchReadTests(unittest.TestCase):
         resolve.assert_called_once_with([row],external_mode_change=True)
         self.assertEqual(result['row'],row)
 
+    def test_xbox_missing_product_can_be_verified_after_native_disappears(self):
+        import studio_slots as slots
+        row=dict(path=b'vid_1209',vendor_id=0x1209,product_id=1,usage_page=0xff00,usage=1,
+                 serial_number='ours',product_string=None,interface_number=2)
+        old=Mock()
+        old.open_path.side_effect=OSError('removed')
+        probe,new=Mock(),Mock()
+        client=Mock()
+        client.profile.return_value=dict(AH)
+        with patch.dict(slots._verified_xinput,clear=True),patch('hid.enumerate',side_effect=[[],[row]]), \
+                patch('hid.device',side_effect=[old,probe,new]),patch.object(slots,'studio_features',return_value={128,129,132}), \
+                patch.object(slots,'StudioClient') as verifier,patch.object(watch,'StudioClient',return_value=client):
+            verifier.return_value.metadata.return_value=bytes(3)+b'v62'
+            result=watch.read_current(DeviceIdentity(b'vid_054c','ours'),AH)
+        self.assertEqual(result['path'],row['path'])
+        verifier.return_value.metadata.assert_called_once_with(5)
+        new.open_path.assert_called_once_with(row['path'])
+
+    def test_mode_discovery_yields_to_another_transaction(self):
+        old=Mock()
+        old.open_path.side_effect=OSError('gone')
+        def enumerate_then_busy():
+            self.assertTrue(watch._DEVICE_LOCK.acquire(blocking=False))
+            return [hidrow(b'new')]
+        with patch('hid.device',return_value=old),patch.object(watch,'devices',side_effect=enumerate_then_busy):
+            try:
+                self.assertIsNone(watch.read_current(DeviceIdentity(b'old','ours'),AH))
+                self.assertTrue(watch._DEVICE_LOCK.locked())
+                old.open_path.assert_called_once_with(b'old')
+            finally:
+                if watch._DEVICE_LOCK.locked():watch._DEVICE_LOCK.release()
+
+    def test_changed_binding_during_discovery_never_opens_stale_target(self):
+        selected=binding()
+        old=Mock()
+        old.open_path.side_effect=OSError('gone')
+        def change_selection():
+            selected.bind_hid(hidrow(b'changed'))
+            return [hidrow(b'new')]
+        with patch('hid.device',return_value=old),patch.object(watch,'devices',side_effect=change_selection):
+            self.assertIsNone(watch.read_current(selected.snapshot(),AH,binding=selected))
+            old.open_path.assert_called_once_with(b'ours')
+
     def test_pad_profile_switch_from_xbox_recovers_native_hid(self):
         xbox=dict(path=b'vid_1209',vendor_id=0x1209,product_id=1,
                   usb_parent_id='xbox',serial_number='pico',container_id='xbox-container')
