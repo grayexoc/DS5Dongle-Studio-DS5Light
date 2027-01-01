@@ -75,9 +75,13 @@ class StudioClient:
         packet=bytes([128,102,command])+payload
         if self.device.send_feature_report(packet.ljust(64,b'\0')) != 64:
             raise RuntimeError('Studio HID read request failed')
-        for _ in range(10):
+        for attempt in range(10):
             self.check_cancel()
-            self.sleep(0.06)
+            # Report 0x81 is consumed on read, even by another client.
+            if attempt == 3 and self.device.send_feature_report(packet.ljust(64,b'\0')) != 64:
+                raise RuntimeError('Studio HID read request failed')
+            if attempt not in (0, 3):
+                self.sleep(0.06)
             self.check_cancel()
             try:
                 raw = bytes(self.device.get_feature_report(129, 64))

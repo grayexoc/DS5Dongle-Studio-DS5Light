@@ -314,6 +314,7 @@ void state_init() {
     lightbar_fixed_policy.reset(); // Reconnect must reapply even the same colour.
     if (!c.lightbar_off && !c.lightbar_fixed) lightbar_fixed_policy.connected();
     player_led_sent.reset();
+    static_assert(sizeof(state) == sizeof(state_init_data));
     memcpy(&state, state_init_data, sizeof(state));
     state.VolumeSpeaker = get_config().speaker_volume;
     state.VolumeHeadphones = get_config().headset_volume;

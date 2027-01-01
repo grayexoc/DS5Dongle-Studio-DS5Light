@@ -65,4 +65,4 @@ class BulkCollisionTests(unittest.TestCase):
             for mode,calls in [('old',old),('poll',poll),('guard',guard)]:
                 count,writes,requests,size,wait=measure(n,False,mode)
                 self.assertEqual((count,sum(w[1] for w in writes)),(n,n))
-                self.assertEqual((requests,size,wait),(calls,calls*128,calls*60))
+                self.assertEqual((requests,size,wait),(calls,calls*128,0))

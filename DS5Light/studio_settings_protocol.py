@@ -179,9 +179,12 @@ class SettingsClient(StudioClient):
         for attempt in range(attempts):
             self.check_cancel()
             # Retry only idempotent reads; never repeat settings/flash writes.
-            if attempt==6 and command in (4,12,13,23,0x29):
+            retry = attempt==6 and command in (4,12,13,23,0x29)
+            if retry:
                 if self.device.send_feature_report(packet.ljust(64,b'\0'))!=64:raise OSError(_ui_tr('Studio 재조회 전송 실패'))
-            self.sleep(.06)
+            if report!=0x81 or (attempt and not retry):
+                self.sleep(.06)
+                self.check_cancel()
             try:raw=bytes(self.device.get_feature_report(report,64))
             except OSError:continue
             if len(raw)<5 or raw[:3]!=bytes([report,0x66,command]):
@@ -516,6 +519,18 @@ class SettingsClient(StudioClient):
             out.update(got)
         if not out and fields:raise RuntimeError(_ui_tr('Studio 설정을 읽지 못했습니다. 연결을 확인하고 새로 고침을 누르세요.'))
         return out,unsupported
+    def _confirm_lost_bulk_ack(self, slot, revision, group, values):
+        self.check_cancel()
+        state=self.profile(include_revision=True)
+        token=profile_save_guard(state)
+        if (not state.get('guarded_bulk') or token[2]!=slot or
+                int.from_bytes(token[3:7],'little') != ((revision+1)&0xffffffff)):
+            return None
+        checked,missing=self.read_fields([field for field,_ in group])
+        if missing or not all(field_matches(f[1],checked.get(f[1]),values[f[1]]) for f,_ in group):
+            return None
+        return checked if profile_save_guard(self.profile(include_revision=True))==token else None
+
     def write_fields(self,values,baseline,*,profile_snapshot=False,expected_profile=None):
         values={k:v for k,v in values.items() if k!='disable_usb_sn'}
         if any(k not in EDITABLE for k in values):raise ValueError(_ui_tr('공사 중 또는 제외된 설정은 쓰지 않습니다.'))
@@ -555,7 +570,18 @@ class SettingsClient(StudioClient):
                         revision=(int.from_bytes(guard[3:7],'little')+number)&0xffffffff
                         header=bytes([0x80|len(group),guard[2]])+revision.to_bytes(4,'little')
                     payload=header+b''.join(bytes([f[0],len(data)])+data for f,data in group)
-                    r=self.command(11,payload)
+                    try:
+                        r=self.command(11,payload)
+                    except TimeoutError:
+                        # A lost acknowledgement never authorizes a second write.
+                        if not guard:
+                            raise
+                        verified=self._confirm_lost_bulk_ack(guard[2],revision,group,values)
+                        if verified is None:
+                            raise
+                        if len(groups)==1:
+                            return verified
+                        continue
                     if guard and r[2]==3:
                         raise PartialApplyError(_ui_tr('외부에서 설정이 변경되었습니다. 다시 읽어 주세요.'))
                     if r[2]!=0 or r[3]!=len(group):raise PartialApplyError(_ui_tr('일부 설정만 적용되었을 수 있습니다. 다시 읽어 확인하세요.'))

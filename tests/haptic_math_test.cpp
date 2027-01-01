@@ -248,6 +248,29 @@ static void check_mix_packet_direction(float native_level) {
 
 int main() {
     {
+        HapticRoughness mod;
+        float fast = 0, slow = 0, gain = 1;
+        for (int i = 0; i < 9600; ++i) {
+            const float band = i < 4800 ? -.2f : 0.f;
+            if (i % 8 == 0) {
+                fast += .14f * (std::fabs(band) - fast);
+                slow += .009f * (fast - slow);
+                gain = 1.f + .45f * std::clamp((fast - slow) / (.005f + slow), -1.f, 1.f);
+            }
+            float left = -.5f, right = .25f;
+            mod.apply(left, right, band, 0.f);
+            assert(std::fabs(left + .5f * gain) < 1e-6f);
+            assert(right == .25f);
+        }
+        float left = 0.f, right = 0.f;
+        mod.apply(left, right, 1.f, 1.f);
+        assert(left == 0.f && right == 0.f);
+        mod = {};
+        left = right = .5f;
+        mod.apply(left, right, 0.f, 0.f);
+        assert(left == .5f && right == .5f);
+    }
+    {
         HapticImpactTexture texture;
         assert(texture.emphasize_onset(.1f, .2f) == .1f);
         unsigned lifted_samples = 0;

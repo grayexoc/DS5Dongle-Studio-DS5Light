@@ -36,10 +36,13 @@ class CancellationTests(unittest.TestCase):
         self.assertEqual(len(device.replies), 32)
 
     def test_metadata_cancellation_during_wait_prevents_read(self):
-        cancel = threading.Event();device = Fake([bytes(64)])
+        cancel = threading.Event()
+        pending = bytes([129,102,103]).ljust(64,b'\0')
+        device = Fake([bytes(64), pending])
         client = SettingsClient(device, sleep=lambda _:cancel.set(), cancel=cancel.is_set)
         with self.assertRaises(RuntimeError):client.profile()
-        self.assertEqual(len(device.replies), 1)
+        self.assertEqual(list(device.replies), [pending])
+        self.assertEqual([p[2] for p in device.sent], [103])
 
     def test_deadline_is_checked_again_after_sleep(self):
         now = [1.0];device = Fake([info(2)])

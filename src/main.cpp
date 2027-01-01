@@ -1644,8 +1644,8 @@ int main() {
         const uint32_t audio_started_us = time_us_32();
         for (unsigned block = 0; block < 3; ++block) {
             const auto available = tud_audio_available();
-            audio_loop();
-            if (block == 2) break;
+            audio_loop(available != 0);
+            if (!available || block == 2) break;
             const auto remaining = tud_audio_available();
             if (remaining < 384 || remaining >= available ||
                 time_us_32() - audio_started_us >= 500) break;

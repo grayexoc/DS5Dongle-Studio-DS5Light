@@ -108,6 +108,22 @@ class Processor:
         self.gain = ramp[:, -1].copy()
         return ramp
 
+    def _suppress_background(self, target, onset):
+        if not self._background_cut:
+            return
+        for band in range(HAPTIC_BAND_COUNT):
+            energy = max(1e-10, self.fast_energy[band])
+            floor = max(1e-10, self.bg[band])
+            excess = max(0., 1. - floor / energy)
+            # Fade out phase ripple near the background level without delaying a sharp rise.
+            evidence = max(self.slow_energy[band] / 1.25, energy / 1.65)
+            if evidence < 1.25 * floor:
+                excess *= max(0., 4. * (evidence / floor - 1.))
+            cut = self._background_cut * max(0., 1. - 1.5 * excess)
+            if self.hold[band] > 0 or onset[band] > .15:
+                cut *= 1. - self._impact_exemption
+            target[band] *= 1. - cut
+
     def process(self, x, controls=Controls(), *,
                 band_features=None, haptic_evidence=None, haptic_direction=None, haptic_bands=None, rear_only=False):
         x = select_stereo(x)
@@ -124,6 +140,9 @@ class Processor:
         if controls is not self._coefficient_controls:
             self._strength = np.clip(controls.strength, 0, 1)
             self._impact = np.clip(controls.impact, 0, 1) if controls.transient else 0.
+            self._background_cut = (0.15 * min(1., self._strength / MIX_FILTER_RECOMMENDED[0])
+                                    if controls.background and not controls.bypass else 0.)
+            self._impact_exemption = min(1., self._impact / MIX_FILTER_RECOMMENDED[1])
             self._coefficient_controls = controls
         lows = []
         for k, sos in enumerate(self.sos):
@@ -311,6 +330,8 @@ class Processor:
         target = 10**((-14*strength*(1-protection))/20)
         if not controls.background or controls.bypass:
             target[:] = 1
+        else:
+            self._suppress_background(target, onset)
         if not self.initialized or controls.background and not self.last_background:
             # Start at the requested attenuation, not at unfiltered full gain.
             self.gain[:] = 10**(-14*strength/20) if controls.background and not controls.bypass else 1.

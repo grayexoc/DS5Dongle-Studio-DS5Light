@@ -48,7 +48,8 @@ class ReadTests(unittest.TestCase):
         d.get_feature_report.return_value=b'\x81\x66\x0c\x01\x00'+bytes(59)
         sleeps=[];c=SettingsClient(d,sleep=sleeps.append)
         self.assertEqual(c.read_lightbar(),{})
-        self.assertEqual(sleeps,[.06]);d.send_feature_report.assert_called_once()
+        self.assertEqual(sleeps,[]);d.send_feature_report.assert_called_once()
+        d.get_feature_report.assert_called_once_with(0x81,64)
     def test_failed_optional_probe_can_recover_on_same_client(self):
         for name,keys in (('read_lightbar',('lightbar_fixed','lightbar_rgb')),
                           ('read_rumble',('rumble_gain','rumble_release'))):

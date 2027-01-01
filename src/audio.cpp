@@ -14,6 +14,7 @@
  */
 
 #include "audio.h"
+#include "audio_efficiency.h"
 #include "profile_chime.h"
 #include "haptic_mix.h"
 #include "haptic_math.h"
@@ -183,6 +184,7 @@ static bool rear_route_ready() {
 }
 
 void audio_rear_sync() {
+    if (rear_lease.idle() && rear_policy == RearRouteLease::Rear::Legacy) return;
     const auto policy = rear_lease.rear(config_revision(), rear_link_epoch, playback_observation,
                                        rear_route_ready(), to_ms_since_boot(get_absolute_time()));
     if (policy == rear_policy) return;
@@ -476,14 +478,13 @@ static bool take_speaker_frame(uint8_t *data) {
     return found;
 }
 
-void __not_in_flash_func(audio_loop)() {
+void __not_in_flash_func(audio_loop)(bool usb_available) {
     audio_rear_sync();
     if (bt_input_stale()) {
-        if (tud_audio_available()) tud_audio_clear_ep_out_ff();
+        if (usb_available) tud_audio_clear_ep_out_ff();
         return;
     }
     const bool connected = bt_is_ready();
-    if (audio_link_active.exchange(connected, std::memory_order_release) != connected) __sev();
     static bool was_connected = false;
     static uint audio_buf_pos = 0;
     static int8_t haptic_buf[SAMPLE_SIZE];
@@ -496,9 +497,14 @@ void __not_in_flash_func(audio_loop)() {
     static zero_gate::Gate gate;
     const uint8_t mode = get_config().auto_haptics_enable;
     const bool link_changed = connected != was_connected;
+    if (link_changed) {
+        audio_link_active.store(connected, std::memory_order_release);
+        __sev();
+    }
+    const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
     const bool reset_stream = stream_reset_requested != StreamReset::None || link_changed ||
         previous_mode != mode || (audio_input_seen &&
-        to_ms_since_boot(get_absolute_time()) - last_audio_input_ms >= 60);
+        now_ms - last_audio_input_ms >= 60);
     const bool discard_usb = stream_reset_requested == StreamReset::FlushUsb || link_changed;
     previous_mode = mode;
     stream_reset_requested = StreamReset::None;
@@ -519,7 +525,7 @@ void __not_in_flash_func(audio_loop)() {
         if (discard_usb) tud_audio_clear_ep_out_ff();
     }
     if (!connected) profile_chime.stop();
-    const bool chiming = connected && profile_chime.active(to_ms_since_boot(get_absolute_time()));
+    const bool chiming = connected && profile_chime.active(now_ms);
     const bool speaker_enabled = connected && (!get_config().disable_speaker || chiming);
 #if !DISABLE_SPEAKER_PROC
     // Observe transitions even when no USB audio arrives. Never reset core1's
@@ -557,7 +563,7 @@ void __not_in_flash_func(audio_loop)() {
         }
         // A core1 decode may complete after disconnect. Flush it if it arrives.
         while (!queue_is_empty(&mic_decode_fifo) && queue_try_remove(&mic_decode_fifo, nullptr)) {}
-        if (!discard_usb && tud_audio_available()) tud_audio_clear_ep_out_ff();
+        if (!discard_usb && usb_available) tud_audio_clear_ep_out_ff();
         g_oled_ah_input_peak = 0;
         g_oled_ah_output_peak = 0;
         return;
@@ -568,15 +574,18 @@ void __not_in_flash_func(audio_loop)() {
     static uint16_t mic_pending = 0, mic_offset = 0;
     static bool mic_silenced = false;
     static uint32_t mic_started_ms = 0, mic_generation = 0;
-    const uint32_t mic_now = to_ms_since_boot(get_absolute_time());
+    const uint32_t mic_now = now_ms;
+    const bool synthetic_chime = discard_usb || !usb_available;
+    static uint32_t last_drain_ms = 0;
+    if (synthetic_chime && !chiming && !mic_active && !mic_pending &&
+        mic_generation == mic_stream_generation && mic_now - last_drain_ms < 20) return;
     const bool mic_stream_active = audio_mic_active();
-    if (!mic_stream_active || mic_generation != mic_stream_generation ||
+    if ((!mic_stream_active && mic_pending) || mic_generation != mic_stream_generation ||
         (mic_pending && mic_now - mic_started_ms >= 20)) {
         mic_pending = mic_offset = 0;
         mic_generation = mic_stream_generation;
     }
     if (!mic_stream_active) {
-        static uint32_t last_drain_ms = 0;
         if (mic_now - last_drain_ms >= 20) {
             last_drain_ms = mic_now;
             while (queue_try_remove(&mic_decode_fifo, nullptr)) {}
@@ -620,7 +629,6 @@ void __not_in_flash_func(audio_loop)() {
     }
 
     // 1. 读取 USB 音频数据
-    const bool synthetic_chime = !tud_audio_available();
     if (synthetic_chime && (!chiming || !profile_chime.synthetic_due(time_us_32()))) return;
     if (!synthetic_chime) profile_chime.host_input(time_us_32());
 
@@ -728,6 +736,11 @@ void __not_in_flash_func(audio_loop)() {
     static bool speaker_block_muted = true;
     if (audio_buf_pos == 0) speaker_block_muted = true;
     const bool speaker_pcm_muted = spk_gain == 0.0f && !chiming;
+    static audio_efficiency::MutedPrefix prefix;
+    const bool skipped_pcm = speaker_enabled && speaker_pcm_muted &&
+        prefix.skip_partial(speaker_blocks[producer_block].data, audio_buf_pos, nframes * 2);
+    if (speaker_enabled && !speaker_pcm_muted)
+        prefix.resume(speaker_blocks[producer_block].data, audio_buf_pos);
 #endif
     // Intensity maps 0-100 to a perceptual gain. The carrier makeup is folded in
     // here (modest, ~2.5x) instead of a fixed 12x that saturated the soft-clip and
@@ -797,6 +810,7 @@ void __not_in_flash_func(audio_loop)() {
     const uint8_t slope_db = cfg.auto_haptics_slope;
     const int n_poles = (slope_db >= 24) ? 4 : (slope_db >= 12) ? 2 : 1;
     static int previous_poles = 1;
+    const bool slope_changed = previous_poles != n_poles;
     // Seed re-enabled stages from the running filter instead of stale samples.
     if (previous_poles < 2 && n_poles >= 2) {
         lp2_l = lp_l; lp2_r = lp_r;
@@ -847,7 +861,8 @@ void __not_in_flash_func(audio_loop)() {
     static HapticImpactTexture texture_l, texture_r;
     static HapticBassCarrier bass_carrier;
     static uint8_t previous_texture_mode = 0;
-    if (reset_haptic_filters || texture_mode != previous_texture_mode) {
+    const bool reset_texture = reset_haptic_filters || texture_mode != previous_texture_mode;
+    if (reset_texture) {
         texture_l = {};
         texture_r = {};
         bass_carrier = {};
@@ -872,6 +887,12 @@ void __not_in_flash_func(audio_loop)() {
     };
     const float hp_norm = hp_norms[hp_mode];
     bool seed_hp = reset_haptic_filters || hp_mode != last_hp_mode || dsp_rear != last_hp_rear;
+    // A 6 dB/oct slope has no second pole to supply the difference band.
+    const bool use_roughness = front_texture && n_poles >= 2;
+    static HapticRoughness roughness;
+    if (reset_texture || slope_changed || hp_mode != last_hp_mode) {
+        roughness = {};
+    }
     last_hp_mode = hp_mode;
     last_hp_rear = dsp_rear;
     const float native_lvl = cfg.mix_native_level / 100.0f;
@@ -905,25 +926,30 @@ void __not_in_flash_func(audio_loop)() {
             if (a3 > rear_right) rear_right = a3;
         }
  #if !DISABLE_SPEAKER_PROC
-        if (speaker_enabled) {
-        speaker_block_muted &= speaker_pcm_muted || (!chiming && !zero_gate::active(a0) && !zero_gate::active(a1));
-        float spk_l_out = raw[i * actual_ch] / 32768.0f * spk_gain;
-        float spk_r_out = raw[i * actual_ch + 1] / 32768.0f * spk_gain;
-        if (chiming) {
-            const float cue = profile_chime.next();
-            spk_l_out = std::clamp(spk_l_out + cue, -1.0f, 1.0f);
-            spk_r_out = std::clamp(spk_r_out + cue, -1.0f, 1.0f);
-        }
-        auto *audio_buf = speaker_blocks[producer_block].data;
-        audio_buf[audio_buf_pos++] = spk_l_out;
-        audio_buf[audio_buf_pos++] = spk_r_out;
-        if (audio_buf_pos == 512 * 2) {
-            publish_speaker_block(speaker_generation, plug_headset ? 2 : 1,
-                                  speaker_block_muted);
-            notify_audio_worker();
-            audio_buf_pos = 0;
-            speaker_block_muted = true;
-        }
+        if (speaker_enabled && !skipped_pcm) {
+            if (speaker_pcm_muted) {
+                prefix.skip(speaker_blocks[producer_block].data, audio_buf_pos, 2);
+                audio_buf_pos += 2;
+            } else {
+                speaker_block_muted &= !chiming && !zero_gate::active(a0) && !zero_gate::active(a1);
+                float spk_l_out = raw[i * actual_ch] / 32768.0f * spk_gain;
+                float spk_r_out = raw[i * actual_ch + 1] / 32768.0f * spk_gain;
+                if (chiming) {
+                    const float cue = profile_chime.next();
+                    spk_l_out = std::clamp(spk_l_out + cue, -1.0f, 1.0f);
+                    spk_r_out = std::clamp(spk_r_out + cue, -1.0f, 1.0f);
+                }
+                auto *audio_buf = speaker_blocks[producer_block].data;
+                audio_buf[audio_buf_pos++] = spk_l_out;
+                audio_buf[audio_buf_pos++] = spk_r_out;
+            }
+            if (audio_buf_pos == 512 * 2) {
+                publish_speaker_block(speaker_generation, plug_headset ? 2 : 1,
+                                      speaker_block_muted);
+                notify_audio_worker();
+                audio_buf_pos = 0;
+                speaker_block_muted = true;
+            }
         }
 #endif
         // Native haptic channels (ch2/3) only exist in 4ch mode. In 2ch mode
@@ -1082,6 +1108,9 @@ void __not_in_flash_func(audio_loop)() {
             if (attack) {
                 al = texture_l.emphasize_onset(al, genv_l * auto_gain);
                 ar = texture_r.emphasize_onset(ar, genv_r * auto_gain);
+            }
+            if (use_roughness) {
+                roughness.apply(al, ar, lp_l - lp2_l, lp_r - lp2_r);
             }
             // Keep the generator's tanh shaping; Mix limits only combined peaks afterwards.
             al = haptic_math::soft_clip(al);
@@ -1336,7 +1365,7 @@ static void __not_in_flash_func(encode_speaker_block)(const audio_raw_element &a
     critical_section_exit(&opus_cs);
     if (!current) return;
     static uint32_t worker_generation = 0;
-    static unsigned muted_blocks = 0;
+    static audio_efficiency::Silence silence;
     if (worker_generation != audio_element.generation) {
         if (opus_encoder_ctl(encoder, OPUS_RESET_STATE) != OPUS_OK ||
             opus_encoder_ctl(encoder, OPUS_SET_FORCE_CHANNELS(audio_element.channels)) != OPUS_OK) {
@@ -1344,17 +1373,15 @@ static void __not_in_flash_func(encode_speaker_block)(const audio_raw_element &a
             return;
         }
         worker_generation = audio_element.generation;
-        muted_blocks = 0;
+        silence = {};
     }
     // Let the codec settle before reusing silence and retain its state for unmute.
-    constexpr unsigned silence_tail_blocks = 32;
     const unsigned route = audio_element.channels - 1;
-    if (audio_element.muted && muted_blocks == silence_tail_blocks &&
-        (opus_silence_mask.load(std::memory_order_acquire) & (1u << route))) {
+    if (silence.cached(audio_element.muted, audio_element.muted &&
+                       (opus_silence_mask.load(std::memory_order_acquire) & (1u << route)))) {
         publish_speaker_frame(opus_silence_buf[route], audio_element.generation, audio_element.sequence);
         return;
     }
-    muted_blocks = audio_element.muted ? std::min(muted_blocks + 1, silence_tail_blocks) : 0;
     static float out_buf[480 * 2];
     if (audio_element.muted) std::fill_n(out_buf, 480 * 2, 0.0f);
     else speaker_resample(audio_element.data, out_buf);

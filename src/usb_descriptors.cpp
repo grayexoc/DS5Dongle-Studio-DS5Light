@@ -636,6 +636,7 @@ uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
             break;
     }
     constexpr auto offset = CONFIG_DESC_LEN_BASE;
+    static_assert(offset >= 16 && offset <= sizeof(descriptor_configuration));
     descriptor_configuration[offset - 15] = 1; // normal DualSense HID length high byte
     descriptor_configuration[offset - 1] = bInterval;
     descriptor_configuration[offset - 8] = bInterval;

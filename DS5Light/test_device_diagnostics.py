@@ -564,6 +564,15 @@ class AudioRecoveryTests(unittest.TestCase):
 
 
 class DialogTests(unittest.TestCase):
+    def test_legacy_output_metadata_does_not_hide_snapshot_errors(self):
+        for errors in ({}, {'speaker': 'unavailable'}):
+            value = dict(windows_output={'name': 'DualSense'}, page_errors=errors)
+            self.dialog.results.put(('snapshot', value, None))
+            with patch.object(self.dialog, 'show'), patch.object(self.dialog, 'start_input_monitor'):
+                self.dialog.poll()
+            expected = '일부 진단 정보를 읽지 못했습니다. 진단 로그를 확인하세요.' if errors else '상태 조회 완료'
+            self.assertEqual(self.dialog.status.get(), tr(expected))
+
     def test_manual_output_requires_selection_and_same_hid(self):
         from tkinter import ttk
         identity=DeviceIdentity(hid_path=b'a',container_id='pico')

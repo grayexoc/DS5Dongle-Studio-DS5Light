@@ -685,7 +685,7 @@ static void bt_blacklist_persist() {
         int rc = tlv->store_tag(tlv_ctx, BT_BLACKLIST_TLV_TAG,
                                 (const uint8_t *) bt_cleared_addrs, bytes);
         printf("[BLACKLIST] Persisted %d entries (%lu bytes) to flash, rc=%d\n",
-               bt_cleared_addrs_count, bytes, rc);
+               bt_cleared_addrs_count, static_cast<unsigned long>(bytes), rc);
     }
 }
 

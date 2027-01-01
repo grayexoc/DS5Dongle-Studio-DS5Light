@@ -738,7 +738,9 @@ bool queue_try_remove(int*,mic_decode_element*p){if(!p){++drains;return false;}f
 unsigned write_limit=1920,capture_bytes=0;
 uint16_t tud_audio_write(const void*p,uint16_t n){n=std::min<unsigned>(n,write_limit);memcpy(captured,p,n);capture_bytes=n;return n;}
 """+extract(s,'bool audio_mic_active()')+extract(s,'void __not_in_flash_func(mic_add_queue)')+r"""
+bool usb_available=true, chiming=false, discard_usb=false;
 void process(){
+ const auto now_ms=mic_now_mock;
 """+s[a:b]+r"""
  ++playback_ticks;
 }
@@ -760,6 +762,9 @@ int main(){process();assert(captured[0]==1&&captured[1]==1&&captured[959]==480);
  int baseline=drains;
  for(unsigned i=0;i<1000;++i){++mic_now_mock;process();process();}
  assert(drains==baseline+50);
+ mic_active=false;usb_available=false;before=playback_ticks;process();assert(playback_ticks==before);
+ chiming=true;process();assert(playback_ticks==before+1);
+ chiming=false;usb_available=true;process();assert(playback_ticks==before+2);
  puts("PASS: USB mic gain/mute, partial writes, policy toggles, close/reopen, bounded pending age");}
 """)
 
@@ -783,6 +788,7 @@ void tud_audio_clear_ep_in_ff(){++mic_clears;}
 void update_mic_status(){++status_updates;}
 """+extract(s,'static void reset_mic_stream()')+extract(s,'void audio_mic_policy_changed()')+r"""
 void tick(){
+ const bool usb_available=tud_audio_available()!=0;
 """+idle+r"""
 }
 int main(){
@@ -1433,7 +1439,7 @@ run('usb-catchup',r"""
 #include <cstdio>
 unsigned bytes=0,now=0,cost=100,calls=0,polls=0,tasks=0;bool progress=true;
 unsigned queries=0;unsigned tud_audio_available(){++queries;return bytes;}uint32_t time_us_32(){return now;}
-void audio_loop(){++calls;now+=cost;if(progress)bytes=bytes>384?bytes-384:0;}
+void audio_loop(bool available){assert(available==bool(bytes));++calls;now+=cost;if(progress)bytes=bytes>384?bytes-384:0;}
 void cyw43_arch_poll(){++polls;}void tud_task(){++tasks;}
 bool report_dirty=false;
 void usb_profile_event_task(bool){}
@@ -1441,7 +1447,7 @@ void service(){
 """+s[a:b]+r"""
 }
 int main(){
- service();assert(calls==1&&polls==0); // still services resets/microphone without OUT PCM
+ service();assert(calls==1&&polls==0&&queries==1); // still services resets/microphone without OUT PCM
  calls=queries=0;bytes=1152;service();assert(calls==3&&bytes==0&&polls==2&&tasks==2&&queries==5);
  calls=polls=tasks=0;bytes=10000;service();assert(calls==3&&polls==2); // hard iteration bound
  calls=polls=tasks=0;cost=300;bytes=1152;service();assert(calls==2&&polls==1);

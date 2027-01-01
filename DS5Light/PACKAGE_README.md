@@ -1,10 +1,10 @@
-# DS5Light v1.2.12
+# DS5Light v1.2.13
 
 ## English
 
 When updating, extract the new ZIP into a separate folder. Close the old app before copying preferences.json. Back up your Pico slots before overwriting them. The app title and Studio device details show build IDs when available. A -dirty suffix indicates local changes.
 
-Use DS5Light v1.2.12 with Studio v63 for Raspberry Pi Pico 2 W. Extract the entire ZIP to a writable folder and run DS5Light.exe with _internal beside it. No separate Python installation is required.
+Use DS5Light v1.2.13 with Studio v64 for Raspberry Pi Pico 2 W. Extract the entire ZIP to a writable folder and run DS5Light.exe with _internal beside it. No separate Python installation is required.
 
 Choose whole-device or selected-game capture. Selected-game capture requires Windows build 20348 or later. Select a Mix or Replace Studio profile to start audio haptics. If the controller appears as a two-channel output, set it to four channels in Windows. After reconnection, the app waits up to eight seconds for the same Pico output.
 
@@ -20,7 +20,7 @@ Studio Presets contains DS_Native.json, Audio_Haptic_01.json and Audio_Haptic_02
 
 업데이트할 때는 새 폴더에 압축을 풀고 기존 앱을 종료한 뒤 preferences.json을 복사하세요. Pico 슬롯을 덮어쓰기 전에 백업하세요. 앱 제목과 Studio 장치 정보에서 빌드 ID를 확인할 수 있습니다. -dirty는 커밋되지 않은 변경 사항이 포함된 빌드를 뜻합니다.
 
-DS5Light v1.2.12는 Raspberry Pi Pico 2 W용 Studio v63과 함께 사용합니다. ZIP 전체를 쓰기 가능한 폴더에 풀고 _internal을 유지한 채 DS5Light.exe를 실행하세요. Python은 별도로 설치하지 않아도 됩니다.
+DS5Light v1.2.13는 Raspberry Pi Pico 2 W용 Studio v64과 함께 사용합니다. ZIP 전체를 쓰기 가능한 폴더에 풀고 _internal을 유지한 채 DS5Light.exe를 실행하세요. Python은 별도로 설치하지 않아도 됩니다.
 
 장치 전체 또는 선택한 게임의 캡처를 지정하세요. 게임별 캡처에는 Windows 빌드 20348 이상이 필요합니다. 오디오 햅틱을 시작하려면 Studio에서 Mix 또는 대체 프로필을 선택하세요. 패드 출력이 2채널이면 Windows에서 4채널로 설정하세요. 재연결 후 앱은 같은 Pico의 출력을 최대 8초간 확인합니다.
 

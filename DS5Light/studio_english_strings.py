@@ -3734,7 +3734,6 @@ EN = {'자동 선택 · 기존 BAT 방식': 'Automatic · original BAT method',
  '현재 프로필에 저장': 'Save to current profile',
  '현재 프로필 설정을 임시 적용했습니다.': 'Your current profile settings have been temporarily applied.',
  '현재 프로필이 바뀌었습니다. 다시 읽어 주세요.': 'Your current profile has changed. Please read it again.',
- '현재 프로필에서 사용': 'Used in current profile',
  '현재 프로필 설정 변경 ': 'Change current profile settings',
  '현재 프로필에서 사용': 'Use in current profile',
  '현재 프로필의 설정과 매크로 사용 체크를 지금 연결에만 적용합니다. 유지하려면 현재 프로필에 저장하세요. 공유 매크로 정의는 전송하지 않습니다.': "The current profile's "

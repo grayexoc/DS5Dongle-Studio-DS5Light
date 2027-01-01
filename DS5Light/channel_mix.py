@@ -109,17 +109,22 @@ class ChannelMixer:
         surrounds=self._surrounds[:n]
         mixed=self._mixed[:n]
         term=self._term[:n]
-        np.copyto(surrounds,x[:,4:6])
-        if channels==8:
-            # Averaging avoids a 6 dB jump for duplicated sides/rears.
-            np.add(surrounds,x[:,6:8],out=surrounds)
-            np.multiply(surrounds,.5,out=surrounds)
-        np.multiply(surrounds,r,out=term)
-        np.add(x[:,:2],term,out=mixed)
-        np.multiply(x[:,3:4],f,out=term)
-        np.add(mixed,term,out=mixed)
-        np.multiply(x[:,2:3],c,out=term)
-        np.add(mixed,term,out=mixed)
+        if rear or isinstance(r,np.ndarray):
+            np.copyto(surrounds,x[:,4:6])
+            if channels==8:
+                # Averaging avoids a 6 dB jump for duplicated sides/rears.
+                np.add(surrounds,x[:,6:8],out=surrounds)
+                np.multiply(surrounds,.5,out=surrounds)
+            np.multiply(surrounds,r,out=term)
+            np.add(x[:,:2],term,out=mixed)
+        else:
+            np.copyto(mixed,x[:,:2])
+        if lfe or isinstance(f,np.ndarray):
+            np.multiply(x[:,3:4],f,out=term)
+            np.add(mixed,term,out=mixed)
+        if center or isinstance(c,np.ndarray):
+            np.multiply(x[:,2:3],c,out=term)
+            np.add(mixed,term,out=mixed)
         target = float(limiter == 'soft')
         if self.soft_mix is None:
             self.soft_mix = target
@@ -127,7 +132,7 @@ class ChannelMixer:
         step = 1 / max(1, round(rate * .02))
         start = self.soft_mix
         hard_only = start == target == 0
-        unity = hard_only and self.gain == 1. and np.max(mixed) <= 32767 and np.min(mixed) >= -32768
+        unity = start == target and self.gain == 1. and mixed.max() <= 32767 and mixed.min() >= -32768
         if not unity:
             # Linked stereo peak gain: immediate attack, linear recovery to unity
             # (at most 50 ms). No lookahead, no added audio buffering.
@@ -162,10 +167,12 @@ class ChannelMixer:
                     hard = np.clip(mixed, -32768, 32767)
                     soft = mixed * gains[:, None]
                     mixed = hard*(1-blend[:,None]) + soft*blend[:,None]
-        self.soft_mix = float(np.clip(start + np.sign(target-start)*min(abs(target-start), step*n), 0, 1))
+        if start != target:
+            self.soft_mix = min(target,start+step*n) if target>start else max(target,start-step*n)
         result=self._result[:n,:channels]
         np.copyto(result,x)
         np.rint(mixed,out=mixed)
-        np.clip(mixed,-32768,32767,out=mixed)
+        if not unity:
+            np.clip(mixed,-32768,32767,out=mixed)
         result[:,:2]=mixed
         return result.tobytes()

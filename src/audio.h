@@ -9,7 +9,7 @@
 
 void audio_init();
 bool audio_profile_chime();
-void audio_loop();
+void audio_loop(bool usb_available);
 extern bool spk_active;
 void audio_reset_stream();
 void audio_rear_link_disconnected();

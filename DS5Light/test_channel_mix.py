@@ -9,6 +9,19 @@ import test_presets
 
 
 class MixTests(unittest.TestCase):
+    def test_settled_soft_mix_skips_gain_scan_but_preserves_recovery(self):
+        mixer = ChannelMixer()
+        pcm = np.full((480,8), 100, dtype='<i2').tobytes()
+        for _ in range(4):
+            mixer.process(pcm,8,48000,True,True,'soft',True)
+        mixer._gains.fill(np.nan)
+        mixer.process(pcm,8,48000,True,True,'soft',True)
+        self.assertTrue(np.isnan(mixer._gains).all())
+        mixer.process(np.full((480,8),32767,dtype='<i2').tobytes(),8,48000,True,True,'soft',True)
+        limited = mixer.gain
+        mixer.process(pcm,8,48000,True,True,'soft',True)
+        self.assertTrue(limited < mixer.gain < 1)
+
     def test_channel_observation_checks_pcm_before_any_mix(self):
         sample=np.array([[-32768,-32768,0,32767,500,500],
                          [0,0,0,0,500,-500],

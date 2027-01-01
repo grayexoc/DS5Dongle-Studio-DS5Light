@@ -1,5 +1,5 @@
 """DS5Light application and release package version."""
-APP_VERSION = "1.2.12"
+APP_VERSION = "1.2.13"
 
 
 def build_id():

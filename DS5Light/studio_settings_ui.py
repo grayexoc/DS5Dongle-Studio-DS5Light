@@ -514,7 +514,6 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
             variable=serial_var,command=lambda:self.change_standby_policy(serial_var,'usb_serial_policy'),background=CARD)
         serial_toggle.pack(side='left')
         self.usb_serial_toggle=serial_toggle
-        from studio_help import help_text
         self.help_icon(serial_row,lambda: ui_text(
             'Xbox 모드는 USB 시리얼 숨기기를 사용하지 않습니다. DualSense 모드를 적용한 뒤 조절하세요.',
             'Xbox mode always uses the USB serial number. Apply DualSense mode to change this setting.'
@@ -623,7 +622,6 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
         if not controls:controls=[control]
         self.field_views[key]=(title,controls,bits)
     def haptic_highpass_row(self, parent, row, key, value, valid):
-        from studio_range import RangeSlider
 
         box = tk.Frame(parent, bg=CARD)
         box.grid(row=row, column=0, columnspan=2, sticky='ew', pady=(4, 12))
@@ -1709,7 +1707,6 @@ class StudioSettings(ShiftUI,OptionGroups,LightbarUI,StableReadView,RecommendedP
         tk.Label(box, text=ui_text('효과', 'Effect'), bg=CARD, fg=FG).grid(row=2, column=0, sticky='w')
 
         def defaults_for(form):
-            from studio_help import reference_point
             if form == 'fast':
                 return {'strength':100,'start_pos':FAST_TRIGGER_RESISTANCE_START,'pushback':0}
             defaults={'strength':reference_point(prefix+'strength')[0],

@@ -56,6 +56,7 @@ public:
     }
 
     enum class Rear { Legacy, Suppress, Control };
+    bool idle() const { return state == State::Idle; }
 
     Rear rear(uint32_t revision, uint32_t link_epoch, const UsbPlaybackObservation &usb,
               bool route_ready, uint32_t now) {

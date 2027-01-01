@@ -926,7 +926,6 @@ class DeviceDiagnosticsDialog:
             elif kind != 'audio_outputs':
                 self.status.set(tr('검사 중지됨') if self.cancel.is_set() else
                                 tr('상태 조회 실패') if value.get('diagnostic_error') else
-                                connection_summary(value) if value.get('windows_output') else
                                 tr('일부 진단 정보를 읽지 못했습니다. 진단 로그를 확인하세요.') if value.get('page_errors') else
                                 tr('상태 조회 완료'))
         self.update_test_buttons()

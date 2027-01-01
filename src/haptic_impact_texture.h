@@ -1,6 +1,34 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
+
+class HapticRoughness {
+    struct Channel {
+        float fast = 0.f, slow = 0.f, gain = 1.f;
+
+        void update(float band) {
+            fast += .14f * (std::fabs(band) - fast);
+            slow += .009f * (fast - slow);
+            const float relative = (fast - slow) / (.005f + slow);
+            gain = 1.f + .45f * std::clamp(relative, -1.f, 1.f);
+        }
+    };
+    Channel left, right;
+    unsigned phase = 0;
+
+public:
+    void apply(float &l, float &r, float band_l, float band_r) {
+        // Keep the 6 kHz control clock continuous across short USB reads.
+        if (phase == 0) {
+            left.update(band_l);
+            right.update(band_r);
+        }
+        phase = (phase + 1) & 7u;
+        l *= left.gain;
+        r *= right.gain;
+    }
+};
 
 class HapticImpactTexture {
 public:

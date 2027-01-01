@@ -1,3 +1,29 @@
+# v1.2.13
+
+### English
+
+Use `DS5Light-win-x64-v1.2.13.zip` with `ds5-studio-light_v64.uf2` for Raspberry Pi Pico 2 W.
+
+- **Studio settings.** Reads check for replies sooner and retry when a reply is lost. If a supported temporary apply loses its acknowledgement, the app checks the active profile revision and settings before reporting the result.
+- **Audio haptics.** The app filter uses changes in band energy to suppress background sound, with impact protection tied to the existing controls. Studio adds texture to Front audio haptics when the cutoff slope is 12 dB/oct or higher.
+- **Efficiency.** Multichannel mixing skips calculations that do not affect the output. Studio reduces idle audio work and avoids redundant processing of silent speaker blocks.
+- **Diagnostics.** Device status and errors stay visible when a snapshot contains older output metadata.
+
+**If you’re using DS5Light for the first time or upgrading from a version earlier than v1.2.2**, apply the Mix or Replace preset under **Studio settings → Profile slots → Recommended presets** before using audio haptics. Back up the destination slot before saving. Haptic strength depends on Windows and game volume.
+
+### 한국어
+
+Windows 앱 `DS5Light-win-x64-v1.2.13.zip`과 Raspberry Pi Pico 2 W용 펌웨어 `ds5-studio-light_v64.uf2`를 함께 사용하세요.
+
+- **Studio 설정.** 읽기 응답을 더 빨리 확인하고 응답이 유실되면 다시 조회합니다. 임시 적용 응답을 놓치면 지원되는 장치에서 활성 프로필 리비전과 설정값을 읽어 적용 여부를 확인합니다.
+- **오디오 햅틱.** 앱 필터는 대역별 에너지 변화를 이용해 배경음을 줄이고 기존 충격 보존 설정을 반영합니다. 펌웨어는 필터 기울기가 12 dB/oct 이상일 때 Front 오디오 햅틱의 질감을 강화합니다.
+- **효율 개선.** 앱은 다채널 믹싱에서 출력에 영향을 주지 않는 계산을 줄였습니다. 펌웨어는 유휴 오디오 처리와 무음 스피커 블록의 중복 처리를 줄였습니다.
+- **장치 진단.** 이전 형식의 출력 정보가 포함되어 있어도 장치 상태와 오류가 표시됩니다.
+
+**처음 사용하거나 v1.2.2보다 오래된 버전에서 업그레이드하는 경우**, 오디오햅틱 사용 전에 **Studio 설정 → 프로필 슬롯 → 추천 프리셋**에서 믹스 또는 대체 프리셋을 적용하세요. 저장하기 전에 대상 슬롯을 백업하세요. 햅틱 세기는 Windows와 게임 음량의 영향을 받습니다.
+
+---
+
 # v1.2.12
 
 ### English
